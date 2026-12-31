@@ -1,0 +1,69 @@
+[build-system]
+requires = ["scikit-build-core>=1.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "AstraF0_Light"
+version = "0.1.0"
+description = "Ultra-fast, lightweight, and accurate fundamental frequency (F0) estimation on CPU."
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.23"]
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["audio", "pitch", "f0", "pitch-tracking"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: C++",
+    "Topic :: Multimedia :: Sound/Audio :: Analysis",
+]
+
+[project.readme]
+content-type = "text/markdown"
+text = """
+# AstraF0_Light
+
+Estimate pitch on CPU from 16 kHz mono audio. The model is bundled with the library.
+
+The examples use `librosa` to mix recordings down to mono and resample them to 16 kHz.
+Install it with `python -m pip install librosa`.
+
+```python
+import librosa
+import astraf0_light as f0
+
+audio, _ = librosa.load("voice.wav", sr=f0.SAMPLE_RATE, mono=True)
+hz, confidence = f0.predict(audio)
+print(hz, confidence)
+```
+
+Recordings in a batch can have different sample rates and lengths.
+
+```python
+paths = ["voice.wav", "voice2.wav"]
+clips = [librosa.load(path, sr=f0.SAMPLE_RATE, mono=True)[0] for path in paths]
+results = f0.predict_batch(clips)
+```
+
+Each array has one value every 10 ms starting at time zero. Frequencies with
+confidence at or below `threshold=0.30` are set to zero. Use `predict_raw` or
+`predict_raw_batch` to retain all pitch candidates.
+"""
+
+[tool.scikit-build]
+cmake.version = ">=3.18"
+wheel.packages = ["src/astraf0_light"]
+wheel.py-api = "py3"
+sdist.inclusion-mode = "explicit"
+sdist.include = [
+    "pyproject.toml", "README.md", "LICENSE", "CMakeLists.txt", "cmake/*.cmake",
+    "cpp/**/*.cpp", "cpp/**/*.h", "include/*.h", "src/astraf0_light/*.py",
+    "tools/embed.py", "weights/*.h", "weights/model.bin", "tests/test_api.py",
+]
+
+[tool.cibuildwheel]
+build = "cp313-*"
+skip = "*-musllinux_*"
+test-command = "python -m unittest discover -s {project}/tests"
+
+[tool.cibuildwheel.windows]
+environment = { CXX = "clang-cl", CMAKE_GENERATOR = "Ninja" }
