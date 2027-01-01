@@ -229,6 +229,70 @@ struct FFT {
     }
 #endif
 
+#if defined(_MSC_VER) && !defined(__clang__) && defined(__AVX2__) && !defined(AF_AVXVNNI)
+    // Each lane is a separate frame. Preserve the scalar radix order and rounding.
+    void transform8(Row *a, Row *b) const {
+        static_assert(B == 8);
+        using V = __m256;
+        const auto load = [](const float *x) { return _mm256_loadu_ps(x); };
+        const auto store = [](float *x, V y) { _mm256_storeu_ps(x, y); };
+        const auto add = [](V x, V y) { return _mm256_add_ps(x, y); };
+        const auto sub = [](V x, V y) { return _mm256_sub_ps(x, y); };
+        const auto mul = [](float x, V y) { return _mm256_mul_ps(_mm256_set1_ps(x), y); };
+        for (int k = 0; k < L; k += 2) {
+            const V ar = load(a[k]), br = load(a[k + 1]);
+            const V ai = load(b[k]), bi = load(b[k + 1]);
+            store(a[k + 1], sub(ar, br));
+            store(b[k + 1], sub(ai, bi));
+            store(a[k], add(ar, br));
+            store(b[k], add(ai, bi));
+        }
+        for (int h = 2; h < L; h *= 4)
+            for (int i = 0; i < L; i += 4 * h)
+                for (int j = 0; j < h; ++j) {
+                    const int k = i + j;
+                    const float w = c[h + j], z = s[h + j];
+                    const float u0 = c[2 * h + j], v0 = s[2 * h + j];
+                    const float u1 = c[3 * h + j], v1 = s[3 * h + j];
+                    const V ar = load(a[k]), ai = load(b[k]);
+                    const V br = load(a[k + h]), bi = load(b[k + h]);
+                    const V cr = load(a[k + 2 * h]), ci = load(b[k + 2 * h]);
+                    const V dr = load(a[k + 3 * h]), di = load(b[k + 3 * h]);
+                    const V r = sub(mul(w, br), mul(z, bi)), f = add(mul(w, bi), mul(z, br));
+                    const V x = sub(mul(w, dr), mul(z, di)), y = add(mul(w, di), mul(z, dr));
+                    const V r0 = sub(mul(u0, add(cr, x)), mul(v0, add(ci, y)));
+                    const V i0 = add(mul(u0, add(ci, y)), mul(v0, add(cr, x)));
+                    const V r1 = sub(mul(u1, sub(cr, x)), mul(v1, sub(ci, y)));
+                    const V i1 = add(mul(u1, sub(ci, y)), mul(v1, sub(cr, x)));
+                    store(a[k], add(add(ar, r), r0));
+                    store(b[k], add(add(ai, f), i0));
+                    store(a[k + h], add(sub(ar, r), r1));
+                    store(b[k + h], add(sub(ai, f), i1));
+                    store(a[k + 2 * h], sub(add(ar, r), r0));
+                    store(b[k + 2 * h], sub(add(ai, f), i0));
+                    store(a[k + 3 * h], sub(sub(ar, r), r1));
+                    store(b[k + 3 * h], sub(sub(ai, f), i1));
+                }
+        store(a[L], load(a[0]));
+        store(b[L], load(b[0]));
+        const auto magnitude = [](V r, V f) {
+            const V power = _mm256_add_ps(_mm256_mul_ps(r, r), _mm256_mul_ps(f, f));
+            return _mm256_sqrt_ps(_mm256_add_ps(_mm256_mul_ps(_mm256_set1_ps(.25f), power),
+                                                _mm256_set1_ps(1e-6f)));
+        };
+        for (int k = 0; k <= L / 2; ++k) {
+            const V ar = load(a[k]), ai = load(b[k]);
+            const V br = load(a[L - k]), bi = load(b[L - k]);
+            const V x1 = add(ar, br), y1 = sub(ai, bi);
+            const V x2 = sub(ar, br), y2 = add(ai, bi);
+            const V xx = sub(mul(u[k], y2), mul(v[k], x2));
+            const V yy = sub(mul(-v[k], y2), mul(u[k], x2));
+            store(a[k], magnitude(add(x1, xx), add(y1, yy)));
+            store(a[L - k], magnitude(sub(x1, xx), sub(y1, yy)));
+        }
+    }
+#endif
+
     [[gnu::noinline]] int analyze(const float *x, int n, float *out, float gain, int first,
                                   int frames, float *__restrict pad,
                                   const float *const *independent = nullptr) const {
@@ -424,6 +488,9 @@ struct FFT {
                 }
             }
 #endif
+#if defined(_MSC_VER) && !defined(__clang__) && defined(__AVX2__) && !defined(AF_AVXVNNI)
+            transform8(a, b);
+#else
             for (int k = 0; k < L; k += 2)
                 for (int l = 0; l < B; ++l) {
                     float r = a[k + 1][l], f = b[k + 1][l];
@@ -476,6 +543,7 @@ struct FFT {
                     amp[L - k][j] = std::sqrt(.25f * (r * r + f * f) + 1e-6f);
                 }
             }
+#endif
 #endif
 #ifdef AF_WIDE
             for (int first = 0; first < mel_bins; first += 2) {
