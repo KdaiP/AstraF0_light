@@ -114,6 +114,20 @@ template <int K, int R> inline void dot(const Packed *q, const Tile *w, int32_t 
 #pragma GCC unroll 1
         for (int k = 0; k < stride; k += group) {
             Bytes lo[R] = {}, hi[R] = {};
+#if defined(_MSC_VER) && !defined(__clang__) && defined(__AVX2__) && !defined(AF_AVXVNNI)
+            // Walk the tiles directly to keep the partial sums in registers on MSVC.
+            // AVX2 covers all 16 columns in one pass over q and w.
+            static_assert(columns == 16);
+            for (const auto end = w + group; w != end; ++w, ++q) {
+                const auto left = load_bytes(w[0][0]);
+                const auto right = load_bytes(w[0][8]);
+                for (int r = 0; r < R; ++r) {
+                    const auto x = repeat4(q[r * stride]);
+                    lo[r] = pairs(lo[r], x, left);
+                    hi[r] = pairs(hi[r], x, right);
+                }
+            }
+#else
 #ifdef AF_SSSE3
 #pragma GCC unroll 8
 #else
@@ -129,6 +143,7 @@ template <int K, int R> inline void dot(const Packed *q, const Tile *w, int32_t 
                     hi[r] = pairs(hi[r], x, right);
                 }
             }
+#endif
 #pragma GCC unroll 4
             for (int r = 0; r < R; r++) {
                 a[r] = widen(a[r], lo[r]);
@@ -381,24 +396,26 @@ template <int K, int C, int R, bool residual>
         for (int j = 0; j < width; j += 16) {
             dot<K, R>(q, w.blocks + j / 16 * stride, result);
 #if defined(_MSC_VER) && !defined(__clang__) && defined(__AVX2__) && !defined(AF_AVXVNNI)
-            // MSVC can scalarize this 16-column loop. Keep the original order of FP operations.
+            // Reuse each eight-column slice across rows without reordering FP operations.
             static_assert(Unsigned);
-            for (int r = 0; r < n; ++r) {
-                float *y = out + (i + r) * C + j;
-                const auto s = _mm256_set1_ps(step[r]);
-                for (int t = 0; t < 16; t += 8) {
+            auto write8 = [&](int t) {
+                const auto correction = _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i *>(w.correction + j + t));
+                const auto scale = _mm256_loadu_ps(w.scale + j + t);
+                const auto bias = _mm256_loadu_ps(w.bias + j + t);
+                // Expose the unroll bound to MSVC, but skip padded rows.
+                for (int r = 0; r < R && r < n; ++r) {
+                    float *y = out + i * C + j + t + r * C;
                     const auto v = _mm256_loadu_si256(
                         reinterpret_cast<const __m256i *>(result + 16 * r + t));
-                    const auto correction = _mm256_loadu_si256(
-                        reinterpret_cast<const __m256i *>(w.correction + j + t));
                     const auto value = _mm256_cvtepi32_ps(_mm256_add_epi32(v, correction));
-                    const auto scale = _mm256_mul_ps(s, _mm256_loadu_ps(w.scale + j + t));
-                    const auto z = _mm256_add_ps(_mm256_mul_ps(value, scale),
-                                                 _mm256_loadu_ps(w.bias + j + t));
-                    _mm256_storeu_ps(y + t, residual ? _mm256_add_ps(_mm256_loadu_ps(y + t), z)
-                                                       : z);
+                    const auto factor = _mm256_mul_ps(_mm256_set1_ps(step[r]), scale);
+                    const auto z = _mm256_add_ps(_mm256_mul_ps(value, factor), bias);
+                    _mm256_storeu_ps(y, residual ? _mm256_add_ps(_mm256_loadu_ps(y), z) : z);
                 }
-            }
+            };
+            write8(0);
+            write8(8);
 #elif defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
 #pragma GCC unroll 6
             for (int r = 0; r < n; r++) {
