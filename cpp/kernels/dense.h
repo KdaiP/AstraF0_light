@@ -380,7 +380,26 @@ template <int K, int C, int R, bool residual>
         constexpr int width = C == M ? N : C;
         for (int j = 0; j < width; j += 16) {
             dot<K, R>(q, w.blocks + j / 16 * stride, result);
-#if defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
+#if defined(_MSC_VER) && !defined(__clang__) && defined(__AVX2__) && !defined(AF_AVXVNNI)
+            // MSVC can scalarize this 16-column loop. Keep the original order of FP operations.
+            static_assert(Unsigned);
+            for (int r = 0; r < n; ++r) {
+                float *y = out + (i + r) * C + j;
+                const auto s = _mm256_set1_ps(step[r]);
+                for (int t = 0; t < 16; t += 8) {
+                    const auto v = _mm256_loadu_si256(
+                        reinterpret_cast<const __m256i *>(result + 16 * r + t));
+                    const auto correction = _mm256_loadu_si256(
+                        reinterpret_cast<const __m256i *>(w.correction + j + t));
+                    const auto value = _mm256_cvtepi32_ps(_mm256_add_epi32(v, correction));
+                    const auto scale = _mm256_mul_ps(s, _mm256_loadu_ps(w.scale + j + t));
+                    const auto z = _mm256_add_ps(_mm256_mul_ps(value, scale),
+                                                 _mm256_loadu_ps(w.bias + j + t));
+                    _mm256_storeu_ps(y + t, residual ? _mm256_add_ps(_mm256_loadu_ps(y + t), z)
+                                                       : z);
+                }
+            }
+#elif defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
 #pragma GCC unroll 6
             for (int r = 0; r < n; r++) {
                 float *y = out + (i + r) * C + j;
