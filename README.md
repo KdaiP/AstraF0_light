@@ -7,7 +7,10 @@
 ![Python](https://img.shields.io/badge/Python-3.9+-3776AB?logo=python&logoColor=white)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
-**AstraF0_Light** is an ultra-fast, lightweight, and accurate fundamental frequency (F0) estimator built on [AstraF0](https://github.com/KdaiP/AstraF0). Combining a retrained and quantized model, refined pre- and post-processing, and a native C++ inference engine, it outperforms the original model in both accuracy and throughput.
+**AstraF0_Light** is an ultra-fast, lightweight, and accurate fundamental frequency (F0) estimator built on [AstraF0](https://github.com/KdaiP/AstraF0), combining a retrained, quantized model with a native C++ inference engine.
+
+* **Choose [AstraF0](https://github.com/KdaiP/AstraF0)** for general-purpose, stable, and robust pitch estimation. Extensively validated across TTS and Voice Conversion (VC), it serves as a reliable general replacement for RMVPE or FCPE.
+* **Choose AstraF0_Light** when targeting extreme CPU performance and top benchmark scores.
 
 ### Highlights
 
