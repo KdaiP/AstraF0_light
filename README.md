@@ -11,8 +11,8 @@
 
 ### Highlights
 
-* **Top-tier accuracy:** Matches the highest benchmark score (**83.04 Pitch F1@50**) while using only **1.08M parameters** and **0.136 GFLOPs/s**.
-* **Extreme CPU speed:** Runs at **1,078× real time** on a single AVX2 core, **3,968×** on a single AMX core, and up to **28,583×** multi-threaded.
+* **Top-tier accuracy:** Achieves the highest benchmark score (**84.01 Pitch F1@50**) while using only **1.08M parameters** and **0.136 GFLOPs/s**.
+* **Extreme CPU speed:** Runs at **1,042× real time** on a single AVX2 core, **4,012×** on a single AMX core, and up to **30,906×** multi-threaded.
 * **Native SIMD acceleration:** Automatically dispatches the fastest available instruction set across x86 (AMX, AVX-512, AVX2, SSE) and ARM64 (`i8mm`, `dotprod`, `neon`).
 * **Padding-free batching:** Processes variable-length audio clips natively with multi-threaded batch inference.
 
@@ -20,8 +20,8 @@
 
 | Tracker | [Pitch F1@50](#lars76-pitch-benchmark) ↑ | Parameters (M) ↓ | GFLOPs / s of audio ↓ | CPU speed (1 thread) ↑ |
 | :--- | ---: | ---: | ---: | ---: |
-| **[AstraF0_Light (AVX2)](./)** | **83.04** | 1.080 | **0.136** | **1,078.13×** |
-| [HSPE (v2)](https://github.com/IAHispano/HSPE) | **83.04** | 1.115 | 0.551 | 20.85× |
+| **[AstraF0_Light (AVX2)](./)** | **84.01** | 1.080 | **0.136** | **1,041.71×** |
+| [HSPE (v2)](https://github.com/IAHispano/HSPE) | 83.04 | 1.115 | 0.551 | 20.85× |
 | [AstraF0](https://github.com/KdaiP/AstraF0) | 78.46 | 1.080 | **0.136** | 246.88× |
 | [SwiftF0](https://github.com/lars76/swift-f0) | 78.10 | **0.014** | 0.288 | 107.12× |
 | [RMVPE](https://github.com/Dream-High/RMVPE) | 76.80 | 91.996 | 7.345 | 10.81× |
@@ -29,7 +29,7 @@
 | [FCPE](https://github.com/CNChTu/FCPE) | 72.80 | 10.833 | 2.161 | 33.06× |
 | [TorchCREPE](https://github.com/maxrmorrison/torchcrepe) | 69.16 | 22.240 | 282.287 | 0.18× |
 
-![Single-core speed vs. pitch accuracy for 11 trackers. AstraF0_Light reaches 1,078× real time with AVX2 and 3,968× with AMX.](assets/pareto.png)
+![Single-core speed vs. pitch accuracy for 11 trackers. AstraF0_Light reaches 1,042× real time with AVX2 and 4,012× with AMX.](assets/pareto.png)
 
 ![Pitch F1 at 50 cents for 11 trackers on clean audio, three accompaniment conditions and singing with harmony and noise](assets/comparison.png)
 
@@ -91,13 +91,13 @@ At runtime, AstraF0_Light automatically selects the first available backend for 
 
 | Platform | Backend | Single (1T) ↑ | Single (8T) ↑ | Batch (1T) ↑ | Batch (8T) ↑ |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| x86 | `amx` | **3,733.56×** | **13,734.91×** | **3,766.00×** | **28,583.17×** |
-| x86 | `avx512` | 2,118.97× | 10,324.24× | 2,129.15× | 16,454.43× |
-| x86 | `avxvnni` | 1,333.16× | 6,472.75× | 1,338.03× | 9,344.83× |
-| x86 | `avx512bw` | 1,441.98× | 7,918.71× | 1,452.37× | 10,634.37× |
-| x86 | `avx2` | 1,051.20× | 6,209.03× | 1,055.20× | 8,275.93× |
-| x86 | `ssse3` | 545.04× | 3,696.80× | 546.62× | 4,313.20× |
-| x86 | `sse2` | 369.07× | 2,652.29× | 369.80× | 2,953.04× |
+| x86 | `amx` | **4,234.98×** | **19,542.12×** | **4,302.84×** | **30,905.81×** |
+| x86 | `avx512` | 2,529.35× | 13,974.59× | 2,548.64× | 19,536.40× |
+| x86 | `avxvnni` | 1,419.18× | 8,562.08× | 1,427.91× | 10,431.04× |
+| x86 | `avx512bw` | 1,404.25× | 8,215.06× | 1,412.71× | 10,711.01× |
+| x86 | `avx2` | 990.89× | 6,451.92× | 998.39× | 7,749.16× |
+| x86 | `ssse3` | 521.94× | 3,644.33× | 524.80× | 4,088.07× |
+| x86 | `sse2` | 381.35× | 2,664.55× | 383.77× | 2,864.64× |
 | ARM64 | `i8mm` → `dotprod` → `neon` | — | — | — | — |
 | Other | `portable` | — | — | — | — |
 
@@ -153,12 +153,12 @@ AstraF0_Light covers **71.25 semitones** (roughly **C1 to B6**), 14.00 more than
 
 ### lars76 pitch-benchmark
 
-On [lars76/pitch-benchmark v2.1](https://github.com/lars76/pitch-benchmark), AstraF0_Light scores **83.04% Pitch F1** across ten datasets and eight equally weighted conditions, tied with HSPE (v2) for the highest of all 11 trackers.
+On [lars76/pitch-benchmark v2.1](https://github.com/lars76/pitch-benchmark), AstraF0_Light scores **84.00% Pitch F1** across ten datasets and eight equally weighted conditions, the highest of all 11 trackers.
 
 | Tracker | Pitch F1 ↑ | Threshold | Wins | Losses | Unresolved |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **83.04** | 0.40 | **9** | **0** | 1 |
-| HSPE (v2) | **83.04** | 0.45 | **9** | **0** | 1 |
+| **AstraF0_Light** | **84.00** | 0.35 | **9** | **0** | 1 |
+| HSPE (v2) | 83.04 | 0.45 | **9** | **0** | 1 |
 | AstraF0 | 78.46 | 0.30 | 7 | 2 | 1 |
 | SwiftF0 | 78.10 | 0.50 | 6 | 2 | 2 |
 | RMVPE | 76.80 | 0.40 | 5 | 3 | 2 |
@@ -176,7 +176,7 @@ On [lars76/pitch-benchmark v2.1](https://github.com/lars76/pitch-benchmark), Ast
 
 | Tracker | APLAWD | AVID | Bach10Synth | FDA | KEELE |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **83.58** | **82.30** | 88.89 | **79.55** | **82.20** |
+| **AstraF0_Light** | **83.70** | **82.75** | 91.37 | **80.21** | **82.38** |
 | HSPE (v2) | 81.29 | 77.44 | **91.87** | 77.18 | 81.08 |
 | AstraF0 | 77.69 | 79.20 | 83.51 | 76.03 | 80.14 |
 | SwiftF0 | 73.21 | 73.92 | 90.46 | 70.70 | 76.92 |
@@ -190,7 +190,7 @@ On [lars76/pitch-benchmark v2.1](https://github.com/lars76/pitch-benchmark), Ast
 
 | Tracker | OSFGlottis | SVD | SpeechSynth | URMP | Vocadito |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | 74.17 | **81.60** | **89.42** | 78.63 | **90.09** |
+| **AstraF0_Light** | 76.91 | **81.59** | **90.22** | 81.02 | **89.86** |
 | HSPE (v2) | **77.48** | 78.79 | 88.55 | **87.04** | 89.65 |
 | AstraF0 | 73.59 | 77.65 | 85.54 | 64.59 | 86.67 |
 | SwiftF0 | 70.33 | 76.11 | 80.89 | 83.79 | 84.67 |
@@ -206,7 +206,7 @@ On [lars76/pitch-benchmark v2.1](https://github.com/lars76/pitch-benchmark), Ast
 
 | Tracker | Clean | Level | S | R | M | S+R | S+M | R+M | S+R+M |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | 94.50 | 94.47 | 79.51 | **87.42** | 94.42 | **71.92** | 78.83 | **87.32** | **70.45** |
+| **AstraF0_Light** | 94.74 | 94.86 | 78.89 | **89.27** | 94.81 | **73.68** | 78.37 | **89.53** | **72.61** |
 | HSPE (v2) | **95.04** | 95.05 | **80.12** | 87.10 | 94.96 | 70.67 | **79.57** | 87.01 | 69.82 |
 | AstraF0 | 94.36 | 94.41 | 77.22 | 79.08 | 94.01 | 65.09 | 75.39 | 79.63 | 62.86 |
 | SwiftF0 | 94.86 | **95.63** | 75.36 | 78.40 | **95.57** | 63.63 | 75.15 | 78.31 | 62.75 |
@@ -227,7 +227,7 @@ On [lars76/pitch-benchmark v2.1](https://github.com/lars76/pitch-benchmark), Ast
 
 | Tracker | S | R | M | S × R | S × M | R × M | S × R × M |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | -15.73 | -7.53 | -0.58 | -0.91 | -1.01 | -0.41 | -0.74 |
+| **AstraF0_Light** | -16.23 | -5.46 | -0.35 | -0.05 | -0.90 | -0.12 | -0.84 |
 | HSPE (v2) | -15.98 | -8.77 | -0.40 | -1.65 | -0.61 | -0.15 | -0.30 |
 | AstraF0 | -16.64 | -13.59 | -0.98 | 2.53 | -2.11 | 0.26 | -1.35 |
 | SwiftF0 | -17.76 | -14.65 | -0.31 | 5.18 | -0.47 | -0.35 | -0.63 |
@@ -243,8 +243,8 @@ On [lars76/pitch-benchmark v2.1](https://github.com/lars76/pitch-benchmark), Ast
 
 | Tracker | 10 cents ↑ | 25 cents ↑ | 50 cents ↑ | 200 cents ↑ | Octave up ↓ | Octave down ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | 72.55 | 87.31 | 92.99 | 96.71 | 0.31 | 0.20 |
-| HSPE (v2) | **74.84** | **88.24** | **93.43** | **97.30** | **0.20** | **0.05** |
+| **AstraF0_Light** | 74.32 | **88.47** | **93.51** | 96.60 | 0.25 | 0.16 |
+| HSPE (v2) | **74.84** | 88.24 | 93.43 | **97.30** | **0.20** | **0.05** |
 | AstraF0 | 69.84 | 85.11 | 91.71 | 96.10 | 0.26 | 0.16 |
 | SwiftF0 | 67.73 | 84.82 | 91.44 | 95.57 | 0.34 | 0.42 |
 | RMVPE | 68.49 | 83.29 | 89.81 | 94.64 | 0.76 | 0.52 |
@@ -265,7 +265,7 @@ The following tests use **AstraF0_Light's default threshold of 0.30**, 0.50 for 
 
 | Tracker | MIR-1K | PTDB-TUG | KEELE | Vocadito | Mean |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **97.14** | **86.91** | **88.82** | **95.24** | **92.03** |
+| **AstraF0_Light** | **97.54** | **87.34** | **89.18** | **95.33** | **92.35** |
 | HSPE (v2) | 95.27 | 86.14 | 86.12 | 94.95 | 90.62 |
 | AstraF0 | 96.92 | 86.52 | 88.14 | 94.67 | 91.56 |
 | SwiftF0 | 94.15 | 85.88 | 87.27 | 94.60 | 90.47 |
@@ -284,7 +284,7 @@ The following tests use **AstraF0_Light's default threshold of 0.30**, 0.50 for 
 
 | Tracker | F1@50 ↑ | F1@20 ↑ | RPA50 ↑ | RPA20 ↑ | OA ↑ | VR ↑ | VFA ↓ | Median (cents) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **97.14** | **92.45** | 98.00 | 93.27 | **96.55** | 98.87 | 6.88 | 6.78 |
+| **AstraF0_Light** | **97.54** | **92.79** | 97.85 | 93.08 | **97.14** | 98.72 | 4.52 | 6.72 |
 | HSPE (v2) | 95.27 | 87.04 | 94.73 | 86.54 | 95.04 | 97.06 | **4.23** | 7.59 |
 | AstraF0 | 96.92 | 92.27 | 98.48 | **93.75** | 96.37 | 99.57 | 8.63 | 6.71 |
 | SwiftF0 | 94.15 | 86.02 | 94.37 | 86.22 | 93.54 | 96.90 | 8.43 | 7.62 |
@@ -300,7 +300,7 @@ The following tests use **AstraF0_Light's default threshold of 0.30**, 0.50 for 
 
 | Tracker | F1@50 ↑ | F1@20 ↑ | RPA50 ↑ | RPA20 ↑ | OA ↑ | VR ↑ | VFA ↓ | Median (cents) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **86.91** | 73.80 | 90.44 | 76.79 | **94.87** | 95.51 | 3.80 | 7.09 |
+| **AstraF0_Light** | **87.34** | 73.77 | 90.40 | 76.34 | **95.10** | 95.44 | 3.48 | 7.09 |
 | HSPE (v2) | 86.14 | 74.25 | 86.17 | 74.28 | 94.75 | 91.24 | 2.66 | 6.63 |
 | AstraF0 | 86.52 | 72.87 | 91.45 | 77.03 | 94.65 | 96.83 | 4.39 | 7.04 |
 | SwiftF0 | 85.88 | 73.68 | 85.93 | 73.72 | 94.71 | 91.36 | 2.64 | 7.32 |
@@ -316,7 +316,7 @@ The following tests use **AstraF0_Light's default threshold of 0.30**, 0.50 for 
 
 | Tracker | F1@50 ↑ | F1@20 ↑ | RPA50 ↑ | RPA20 ↑ | OA ↑ | VR ↑ | VFA ↓ | Median (cents) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **88.82** | **71.75** | 88.57 | 71.55 | **92.63** | 96.74 | 2.95 | 9.98 |
+| **AstraF0_Light** | **89.18** | **72.55** | 88.87 | 72.29 | **92.91** | 96.82 | 2.70 | 9.92 |
 | HSPE (v2) | 86.12 | 69.72 | 81.89 | 66.29 | 89.97 | 89.03 | 1.24 | **9.89** |
 | AstraF0 | 88.14 | 71.61 | **89.56** | **72.77** | 92.09 | 98.49 | 5.17 | 9.98 |
 | SwiftF0 | 87.27 | 69.14 | 84.10 | 66.63 | 91.27 | 91.88 | **0.94** | 10.48 |
@@ -332,7 +332,7 @@ The following tests use **AstraF0_Light's default threshold of 0.30**, 0.50 for 
 
 | Tracker | F1@50 ↑ | F1@20 ↑ | RPA50 ↑ | RPA20 ↑ | OA ↑ | VR ↑ | VFA ↓ | Median (cents) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **95.24** | **90.52** | 98.48 | 93.60 | 94.05 | 99.33 | 14.55 | 2.74 |
+| **AstraF0_Light** | **95.33** | **90.50** | 98.44 | 93.44 | 94.20 | 99.29 | 14.04 | 3.06 |
 | HSPE (v2) | 94.95 | 88.82 | 96.99 | 90.73 | **94.29** | 98.66 | **10.97** | 3.24 |
 | AstraF0 | 94.67 | 89.86 | **98.80** | **93.79** | 93.20 | 99.64 | 17.71 | 2.99 |
 | SwiftF0 | 94.60 | 88.44 | 96.86 | 90.55 | 93.76 | 98.47 | 12.27 | 4.22 |
@@ -355,8 +355,8 @@ The separate PTDB-TUG set contains 640 clips. The playback tests add vocal effec
 
 | Tracker | F1@50 ↑ | F1@20 ↑ | RPA50 ↑ | RPA20 ↑ | OA ↑ | VR ↑ | VFA ↓ | Median (cents) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **84.01** | 70.41 | 87.84 | 73.61 | 93.63 | 93.86 | 4.62 | 7.72 |
-| HSPE (v2) | 83.71 | 71.70 | 84.34 | 72.25 | **93.72** | 90.17 | 3.44 | 7.10 |
+| **AstraF0_Light** | **84.48** | 70.50 | 87.94 | 73.39 | **93.85** | 93.78 | 4.36 | 7.70 |
+| HSPE (v2) | 83.71 | 71.70 | 84.34 | 72.25 | 93.72 | 90.17 | 3.44 | 7.10 |
 | AstraF0 | 83.67 | 69.62 | 89.07 | 74.12 | 93.36 | 95.29 | 5.34 | 7.71 |
 | SwiftF0 | 83.30 | 70.75 | 83.78 | 71.16 | 93.65 | 90.04 | 3.37 | 7.88 |
 | RMVPE | 81.97 | 71.65 | 90.99 | 79.54 | 92.07 | 96.88 | 7.61 | 6.27 |
@@ -371,8 +371,8 @@ The separate PTDB-TUG set contains 640 clips. The playback tests add vocal effec
 
 | Tracker | F1@50 ↑ | F1@20 ↑ | RPA50 ↑ | RPA20 ↑ | OA ↑ | VR ↑ | VFA ↓ | Median (cents) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **79.12** | **59.08** | 76.85 | 57.38 | **84.65** | 87.96 | 6.86 | 12.99 |
-| HSPE (v2) | 68.36 | 51.85 | 61.10 | 46.35 | 75.94 | 71.52 | 7.91 | **12.77** |
+| **AstraF0_Light** | **79.38** | **59.68** | 75.35 | 56.65 | **84.70** | 85.14 | 5.13 | **12.67** |
+| HSPE (v2) | 68.36 | 51.85 | 61.10 | 46.35 | 75.94 | 71.52 | 7.91 | 12.77 |
 | AstraF0 | 76.89 | 56.95 | **80.09** | **59.32** | 82.31 | 94.29 | 15.27 | 13.70 |
 | SwiftF0 | 64.91 | 47.21 | 61.92 | 45.03 | 71.84 | 74.83 | 17.35 | 14.92 |
 | RMVPE | 59.17 | 41.48 | 75.15 | 52.69 | 57.22 | **96.77** | 62.30 | 17.45 |
@@ -387,7 +387,7 @@ The separate PTDB-TUG set contains 640 clips. The playback tests add vocal effec
 
 | Tracker | F1@50 ↑ | F1@20 ↑ | RPA50 ↑ | RPA20 ↑ | OA ↑ | VR ↑ | VFA ↓ | Median (cents) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **90.28** | **80.96** | 92.63 | 83.06 | **89.10** | 96.07 | 17.76 | 5.85 |
+| **AstraF0_Light** | **90.16** | **81.41** | 90.28 | 81.52 | **88.83** | 93.08 | 14.00 | 5.54 |
 | HSPE (v2) | 85.28 | 77.81 | 86.09 | 78.54 | 83.87 | 91.38 | 20.44 | **5.37** |
 | AstraF0 | 88.46 | 79.23 | **92.90** | **83.20** | 86.47 | 96.65 | 26.03 | 5.68 |
 | SwiftF0 | 76.39 | 67.66 | 76.26 | 67.54 | 74.67 | 85.03 | 28.43 | 7.63 |
@@ -405,15 +405,15 @@ The separate PTDB-TUG set contains 640 clips. The playback tests add vocal effec
 
 Each condition uses the same 1,000 MIR-1K recordings. The 0 dB mix matches the RMS levels of the lead and backing tracks. The complex mix adds vocal effects, ambient sound and MP3 encoding. A simulated separation mask produces the stem.
 
-AstraF0_Light leads every tracker in F1@50 under all three conditions. On complex mixes, it keeps false detections during vocal pauses at 12.26% VFA, against 65.04% for RMVPE, and reaches 85.93% overall accuracy against 75.63%.
+On complex mixes, AstraF0_Light keeps false detections during vocal pauses at 7.17% VFA, against 65.04% for RMVPE, and reaches 82.19% overall accuracy against 75.63%.
 
 **Pitch F1 at 50 cents (F1@50 ↑)**
 
 | Tracker | 0 dB backing | Complex mix | Simulated stem |
 | --- | ---: | ---: | ---: |
-| **AstraF0_Light** | **89.97** | **87.49** | **91.44** |
+| **AstraF0_Light** | 87.18 | 84.21 | 89.54 |
 | HSPE (v2) | 87.19 | 85.19 | 89.86 |
-| AstraF0 | 89.71 | 87.05 | 91.41 |
+| AstraF0 | **89.71** | **87.05** | **91.41** |
 | SwiftF0 | 70.01 | 67.90 | 84.97 |
 | RMVPE | 83.90 | 81.72 | 89.03 |
 | RobPitch | 62.07 | 60.47 | 72.87 |
@@ -430,9 +430,9 @@ AstraF0_Light leads every tracker in F1@50 under all three conditions. On comple
 
 | Tracker | F1@50 ↑ | F1@20 ↑ | RPA50 ↑ | RPA20 ↑ | OA ↑ | VR ↑ | VFA ↓ | Median (cents) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **89.97** | 78.89 | 88.70 | 77.78 | **88.69** | 92.38 | 11.33 | 8.76 |
-| HSPE (v2) | 87.19 | 76.58 | 82.96 | 72.87 | 85.57 | 86.81 | **8.24** | 8.75 |
-| AstraF0 | 89.71 | **79.28** | 90.82 | 80.26 | 88.45 | 95.21 | 17.16 | **8.59** |
+| **AstraF0_Light** | 87.18 | 76.74 | 82.39 | 72.52 | 85.36 | 85.80 | **7.62** | 8.63 |
+| HSPE (v2) | 87.19 | 76.58 | 82.96 | 72.87 | 85.57 | 86.81 | 8.24 | 8.75 |
+| AstraF0 | **89.71** | **79.28** | 90.82 | 80.26 | **88.45** | 95.21 | 17.16 | **8.59** |
 | SwiftF0 | 70.01 | 59.09 | 68.34 | 57.68 | 68.00 | 81.37 | 32.79 | 11.24 |
 | RMVPE | 83.90 | 73.88 | **94.49** | **83.20** | 78.20 | **99.73** | 60.38 | 8.78 |
 | RobPitch | 62.07 | 48.13 | 57.41 | 44.52 | 61.98 | 73.49 | 27.21 | 14.67 |
@@ -446,9 +446,9 @@ AstraF0_Light leads every tracker in F1@50 under all three conditions. On comple
 
 | Tracker | F1@50 ↑ | F1@20 ↑ | RPA50 ↑ | RPA20 ↑ | OA ↑ | VR ↑ | VFA ↓ | Median (cents) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **87.49** | 75.28 | 85.17 | 73.29 | **85.93** | 89.51 | 12.26 | 9.20 |
-| HSPE (v2) | 85.19 | 73.92 | 79.82 | 69.27 | 83.43 | 84.02 | **8.01** | 9.08 |
-| AstraF0 | 87.05 | **75.64** | 86.95 | 75.55 | 85.45 | 92.10 | 18.10 | **9.07** |
+| **AstraF0_Light** | 84.21 | 72.68 | 77.69 | 67.05 | 82.19 | 81.49 | **7.17** | 9.13 |
+| HSPE (v2) | 85.19 | 73.92 | 79.82 | 69.27 | 83.43 | 84.02 | 8.01 | 9.08 |
+| AstraF0 | **87.05** | **75.64** | 86.95 | 75.55 | **85.45** | 92.10 | 18.10 | **9.07** |
 | SwiftF0 | 67.90 | 56.55 | 64.66 | 53.85 | 66.10 | 77.58 | 30.48 | 11.73 |
 | RMVPE | 81.72 | 70.08 | **92.82** | **79.60** | 75.63 | **99.70** | 65.04 | 9.52 |
 | RobPitch | 60.47 | 46.38 | 54.53 | 41.82 | 60.82 | 70.10 | 24.29 | 15.21 |
@@ -462,9 +462,9 @@ AstraF0_Light leads every tracker in F1@50 under all three conditions. On comple
 
 | Tracker | F1@50 ↑ | F1@20 ↑ | RPA50 ↑ | RPA20 ↑ | OA ↑ | VR ↑ | VFA ↓ | Median (cents) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **91.44** | 80.64 | 88.25 | 77.83 | 90.43 | 91.16 | 4.39 | **8.56** |
+| **AstraF0_Light** | 89.54 | 78.20 | 84.07 | 73.43 | 87.99 | 86.64 | 2.73 | 8.72 |
 | HSPE (v2) | 89.86 | 78.68 | 84.49 | 73.97 | 88.38 | 87.03 | **2.40** | 8.70 |
-| AstraF0 | 91.41 | **80.79** | 90.90 | 80.34 | **90.67** | 94.71 | 9.87 | 8.60 |
+| AstraF0 | **91.41** | **80.79** | 90.90 | 80.34 | **90.67** | 94.71 | 9.87 | **8.60** |
 | SwiftF0 | 84.97 | 71.49 | 82.76 | 69.62 | 82.91 | 87.71 | 16.74 | 9.89 |
 | RMVPE | 89.03 | 77.87 | **94.41** | **82.58** | 87.17 | **99.44** | 29.97 | 8.89 |
 | RobPitch | 72.87 | 57.41 | 60.50 | 47.67 | 71.51 | 65.04 | 2.44 | 11.54 |
@@ -484,9 +484,9 @@ The first four score columns show RPA50; the last three refer to the combined (B
 
 | Tracker | Dry RPA50 ↑ | Harmony RPA50 ↑ | Ambience RPA50 ↑ | Both RPA50 ↑ | Both OA ↑ | Both VFA ↓ | Both harmony errors ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | 98.61 | 97.59 | 97.17 | 94.42 | **95.44** | 2.15 | 0.19 |
+| **AstraF0_Light** | 98.67 | 96.34 | 95.73 | 86.26 | 89.90 | 1.52 | 0.44 |
 | HSPE (v2) | 95.17 | 90.29 | 93.10 | 85.27 | 89.09 | 1.90 | 1.70 |
-| AstraF0 | **99.19** | **98.52** | **97.93** | **94.73** | 94.92 | 4.63 | 0.16 |
+| AstraF0 | **99.19** | **98.52** | **97.93** | **94.73** | **94.92** | 4.63 | 0.16 |
 | SwiftF0 | 93.81 | 80.51 | 89.95 | 74.36 | 80.92 | 3.60 | 2.70 |
 | RMVPE | 98.03 | 96.16 | 97.39 | 93.20 | 89.79 | 18.26 | 1.67 |
 | RobPitch | 93.72 | 75.15 | 77.90 | 45.91 | 61.65 | **1.22** | 0.39 |
@@ -503,7 +503,7 @@ The first four score columns show RPA50; the last three refer to the combined (B
 
 | Tracker | F1@50 ↑ | F1@20 ↑ | RPA50 ↑ | RPA20 ↑ | OA ↑ | VR ↑ | VFA ↓ | Median (cents) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **98.67** | **97.16** | 98.61 | 97.11 | **98.40** | 99.00 | 2.10 | 1.37 |
+| **AstraF0_Light** | **98.76** | **97.34** | 98.67 | 97.25 | **98.51** | 99.03 | 1.86 | 1.44 |
 | HSPE (v2) | 96.26 | 91.43 | 95.17 | 90.39 | 96.18 | 97.13 | **1.42** | 2.34 |
 | AstraF0 | 98.35 | 96.89 | **99.19** | **97.72** | 98.00 | 99.66 | 4.81 | **1.26** |
 | SwiftF0 | 95.36 | 90.76 | 93.81 | 89.28 | 95.11 | 95.97 | 1.81 | 3.17 |
@@ -519,9 +519,9 @@ The first four score columns show RPA50; the last three refer to the combined (B
 
 | Tracker | F1@50 ↑ | F1@20 ↑ | RPA50 ↑ | RPA20 ↑ | OA ↑ | VR ↑ | VFA ↓ | Median (cents) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **98.14** | **96.10** | 97.59 | 95.56 | **97.85** | 98.23 | 1.55 | 2.11 |
+| **AstraF0_Light** | 97.41 | 95.28 | 96.34 | 94.23 | 97.13 | 97.38 | 1.00 | 2.42 |
 | HSPE (v2) | 93.21 | 89.54 | 90.29 | 86.74 | 92.93 | 93.38 | **0.86** | 2.41 |
-| AstraF0 | 98.00 | 95.72 | **98.52** | **96.23** | 97.79 | 99.39 | 3.95 | **1.99** |
+| AstraF0 | **98.00** | **95.72** | **98.52** | **96.23** | **97.79** | 99.39 | 3.95 | **1.99** |
 | SwiftF0 | 82.89 | 79.17 | 80.51 | 76.90 | 85.86 | 93.62 | 1.52 | 4.95 |
 | RMVPE | 93.30 | 88.84 | 96.16 | 91.56 | 92.81 | 99.72 | 15.09 | 3.06 |
 | RobPitch | 81.21 | 69.17 | 75.15 | 64.01 | 81.76 | 83.95 | 2.65 | 8.89 |
@@ -535,12 +535,12 @@ The first four score columns show RPA50; the last three refer to the combined (B
 
 | Tracker | F1@50 ↑ | F1@20 ↑ | RPA50 ↑ | RPA20 ↑ | OA ↑ | VR ↑ | VFA ↓ | Median (cents) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **97.71** | **94.63** | 97.17 | 94.11 | **97.31** | 97.89 | 2.34 | 2.17 |
+| **AstraF0_Light** | 97.05 | 94.59 | 95.73 | 93.30 | 96.37 | 96.39 | **2.11** | 2.12 |
 | HSPE (v2) | 95.02 | 90.25 | 93.10 | 88.43 | 94.43 | 94.94 | 2.43 | 2.80 |
-| AstraF0 | 97.48 | 94.61 | **97.93** | **95.04** | 97.10 | 98.85 | 4.85 | **1.94** |
+| AstraF0 | **97.48** | **94.61** | **97.93** | **95.04** | **97.10** | 98.85 | 4.85 | **1.94** |
 | SwiftF0 | 92.61 | 88.04 | 89.95 | 85.51 | 91.73 | 92.54 | 4.08 | 3.76 |
 | RMVPE | 93.78 | 88.60 | 97.39 | 92.01 | 92.38 | **99.46** | 19.41 | 3.07 |
-| RobPitch | 85.72 | 77.44 | 77.90 | 70.37 | 83.84 | 80.84 | **2.14** | 6.20 |
+| RobPitch | 85.72 | 77.44 | 77.90 | 70.37 | 83.84 | 80.84 | 2.14 | 6.20 |
 | FCPE | 91.82 | 86.45 | 95.63 | 90.04 | 90.40 | 99.01 | 21.93 | 3.20 |
 | TorchCREPE | 90.09 | 79.93 | 83.49 | 74.07 | 87.42 | 83.94 | 3.32 | 8.50 |
 | Praat | 73.41 | 66.44 | 68.02 | 61.56 | 73.80 | 79.97 | 12.57 | 3.23 |
@@ -551,9 +551,9 @@ The first four score columns show RPA50; the last three refer to the combined (B
 
 | Tracker | F1@50 ↑ | F1@20 ↑ | RPA50 ↑ | RPA20 ↑ | OA ↑ | VR ↑ | VFA ↓ | Median (cents) ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | **95.61** | **92.35** | 94.42 | 91.19 | **95.44** | 96.58 | 2.15 | 2.84 |
+| **AstraF0_Light** | 89.80 | 87.18 | 86.26 | 83.74 | 89.90 | 91.47 | 1.52 | 3.21 |
 | HSPE (v2) | 89.21 | 85.59 | 85.27 | 81.81 | 89.09 | 90.36 | 1.90 | 2.92 |
-| AstraF0 | 94.78 | 91.35 | **94.73** | **91.30** | 94.92 | 97.93 | 4.63 | **2.69** |
+| AstraF0 | **94.78** | **91.35** | **94.73** | **91.30** | **94.92** | 97.93 | 4.63 | **2.69** |
 | SwiftF0 | 79.09 | 75.43 | 74.36 | 70.91 | 80.92 | 86.50 | 3.60 | 5.27 |
 | RMVPE | 90.05 | 85.27 | 93.20 | 88.25 | 89.79 | **99.26** | 18.26 | 3.65 |
 | RobPitch | 60.50 | 51.76 | 45.91 | 39.28 | 61.65 | 51.26 | **1.22** | 8.77 |
@@ -572,28 +572,28 @@ We applied the same four conditions to speech recordings. The table shows AstraF
 
 | Tracker | Condition | F1@50 ↑ | RPA50 ↑ | RPA20 ↑ | OA ↑ | VR ↑ | VFA ↓ | Harmony errors ↓ |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | Speech · Dry | 95.91 | 95.72 | 90.57 | 96.65 | 97.57 | 2.29 | — |
+| **AstraF0_Light** | Speech · Dry | 96.25 | 96.06 | 91.46 | 96.82 | 97.57 | 2.31 | — |
 | HSPE (v2) | Speech · Dry | 88.47 | 82.28 | 72.52 | 90.06 | 85.01 | 1.12 | — |
 | AstraF0 | Speech · Dry | 95.32 | 97.55 | 92.86 | 95.99 | 99.59 | 5.78 | — |
-| **AstraF0_Light** | Speech · Harmony | 93.70 | 91.54 | 84.06 | 94.87 | 94.17 | 1.36 | 0.09 |
+| **AstraF0_Light** | Speech · Harmony | 92.92 | 89.51 | 82.32 | 94.00 | 91.87 | 0.90 | 0.21 |
 | HSPE (v2) | Speech · Harmony | 76.26 | 63.95 | 57.34 | 80.54 | 67.15 | 0.66 | 1.43 |
 | AstraF0 | Speech · Harmony | 93.71 | 94.61 | 86.44 | 95.21 | 98.29 | 4.12 | 0.11 |
-| **AstraF0_Light** | Speech · Ambience | 93.57 | 92.15 | 84.35 | 94.65 | 94.75 | 2.51 | — |
+| **AstraF0_Light** | Speech · Ambience | 93.14 | 90.53 | 83.69 | 93.96 | 92.50 | 2.16 | — |
 | HSPE (v2) | Speech · Ambience | 78.40 | 67.31 | 59.26 | 81.66 | 69.89 | 2.08 | — |
 | AstraF0 | Speech · Ambience | 93.44 | 94.69 | 87.01 | 94.60 | 97.83 | 5.50 | — |
-| **AstraF0_Light** | Speech · Both | 90.52 | 87.01 | 77.82 | 92.30 | 90.73 | 1.71 | 0.19 |
+| **AstraF0_Light** | Speech · Both | 87.67 | 81.37 | 73.41 | 89.58 | 84.63 | 1.12 | 0.31 |
 | HSPE (v2) | Speech · Both | 66.07 | 51.63 | 45.98 | 73.60 | 54.96 | 1.52 | 1.07 |
 | AstraF0 | Speech · Both | 90.72 | 90.65 | 80.54 | 93.01 | 96.02 | 4.33 | 0.18 |
-| **AstraF0_Light** | Equal weight · Dry | 97.29 | 97.17 | 93.84 | 97.53 | 98.29 | 2.19 | — |
+| **AstraF0_Light** | Equal weight · Dry | 97.51 | 97.36 | 94.36 | 97.67 | 98.30 | 2.08 | — |
 | HSPE (v2) | Equal weight · Dry | 92.37 | 88.72 | 81.46 | 93.12 | 91.07 | 1.27 | — |
 | AstraF0 | Equal weight · Dry | 96.83 | 98.37 | 95.29 | 96.99 | 99.63 | 5.30 | — |
-| **AstraF0_Light** | Equal weight · Harmony | 95.92 | 94.56 | 89.81 | 96.36 | 96.20 | 1.46 | 0.09 |
+| **AstraF0_Light** | Equal weight · Harmony | 95.16 | 92.92 | 88.28 | 95.57 | 94.62 | 0.95 | 0.25 |
 | HSPE (v2) | Equal weight · Harmony | 84.73 | 77.12 | 72.04 | 86.73 | 80.27 | 0.76 | 1.77 |
 | AstraF0 | Equal weight · Harmony | 95.86 | 96.57 | 91.33 | 96.50 | 98.84 | 4.03 | 0.08 |
-| **AstraF0_Light** | Equal weight · Ambience | 95.64 | 94.66 | 89.23 | 95.98 | 96.32 | 2.43 | — |
+| **AstraF0_Light** | Equal weight · Ambience | 95.09 | 93.13 | 88.50 | 95.17 | 94.44 | 2.14 | — |
 | HSPE (v2) | Equal weight · Ambience | 86.71 | 80.21 | 73.84 | 88.05 | 82.41 | 2.25 | — |
 | AstraF0 | Equal weight · Ambience | 95.46 | 96.31 | 91.03 | 95.85 | 98.34 | 5.18 | — |
-| **AstraF0_Light** | Equal weight · Both | 93.07 | 90.71 | 84.50 | 93.87 | 93.66 | 1.93 | 0.19 |
+| **AstraF0_Light** | Equal weight · Both | 88.74 | 83.81 | 78.57 | 89.74 | 88.05 | 1.32 | 0.37 |
 | HSPE (v2) | Equal weight · Both | 77.64 | 68.45 | 63.89 | 81.34 | 72.66 | 1.71 | 1.38 |
 | AstraF0 | Equal weight · Both | 92.75 | 92.69 | 85.92 | 93.96 | 96.98 | 4.48 | 0.17 |
 
@@ -601,7 +601,7 @@ We applied the same four conditions to speech recordings. The table shows AstraF
 
 | Tracker | Dry RPA50 ↑ | Harmony RPA50 ↑ | Ambience RPA50 ↑ | Both RPA50 ↑ | Both OA ↑ | Both VFA ↓ | Both harmony errors ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | 95.72 | 91.54 | 92.15 | 87.01 | 92.30 | 1.71 | 0.19 |
+| **AstraF0_Light** | 96.06 | 89.51 | 90.53 | 81.37 | 89.58 | 1.12 | 0.31 |
 | HSPE (v2) | 82.28 | 63.95 | 67.31 | 51.63 | 73.60 | 1.52 | 1.07 |
 | AstraF0 | **97.55** | **94.61** | **94.69** | **90.65** | **93.01** | 4.33 | 0.18 |
 | SwiftF0 | 84.94 | 66.22 | 76.99 | 61.10 | 77.90 | 3.08 | 2.78 |
@@ -617,7 +617,7 @@ We applied the same four conditions to speech recordings. The table shows AstraF
 
 | Tracker | Dry RPA50 ↑ | Harmony RPA50 ↑ | Ambience RPA50 ↑ | Both RPA50 ↑ | Both OA ↑ | Both VFA ↓ | Both harmony errors ↓ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **AstraF0_Light** | 97.17 | 94.56 | 94.66 | 90.71 | 93.87 | 1.93 | 0.19 |
+| **AstraF0_Light** | 97.36 | 92.92 | 93.13 | 83.81 | 89.74 | 1.32 | 0.37 |
 | HSPE (v2) | 88.72 | 77.12 | 80.21 | 68.45 | 81.34 | 1.71 | 1.38 |
 | AstraF0 | **98.37** | **96.57** | **96.31** | **92.69** | **93.96** | 4.48 | 0.17 |
 | SwiftF0 | 89.37 | 73.37 | 83.47 | 67.73 | 79.41 | 3.34 | 2.74 |

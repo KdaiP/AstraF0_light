@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <limits>
 
 #if defined(__SSE2__) || defined(_M_X64)
 #include <immintrin.h>
@@ -46,9 +45,7 @@ inline bool silent_span(const float *x, int n) {
     return x[0] == 0 && x[n - 1] == 0 && !std::memcmp(x, x + 1, (n - 1) * sizeof(*x));
 }
 
-#if defined(AF_SSSE3) || defined(__AVX2__)
-constexpr auto weight_layout = WeightLayout::Alternating;
-#elif defined(AF_I8MM)
+#if defined(AF_I8MM)
 constexpr auto weight_layout = WeightLayout::I8mm;
 #elif (defined(__SSE2__) || defined(_M_X64)) && !defined(__AVX2__) && !defined(AF_SSSE3)
 constexpr auto weight_layout = WeightLayout::Sse2;
@@ -56,8 +53,14 @@ constexpr auto weight_layout = WeightLayout::Sse2;
 constexpr auto weight_layout = WeightLayout::Standard;
 #endif
 
-constexpr int32_t input_mask =
-    weight_layout == WeightLayout::Alternating ? 0x7f807f80 : int32_t(0x80808080U);
+#if defined(AF_SSSE3) || defined(AF_AVX512BW) ||                                                   \
+    (defined(__AVX2__) && !defined(AF_AVXVNNI) && !defined(AF_WIDE))
+#include "pairs.inc"
+static_assert(sizeof(stem_pairs) / sizeof(int) == 512 / 4);
+static_assert(sizeof(channel_pairs) / sizeof(int) == D / 4);
+#endif
+
+constexpr int32_t input_mask = int32_t(0x80808080U);
 
 #if !defined(AF_VECTOR_OPS) &&                                                                     \
     (defined(__SSE2__) || defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64))
@@ -110,17 +113,11 @@ inline void store4(float *p, Float4 x) {
 constexpr int Batch = 96, ProjectionRows = 32;
 #elif defined(AF_WIDE)
 constexpr int Batch = 48, ProjectionRows = 16;
-#elif defined(AF_SSSE3) || (defined(__AVX2__) && !defined(AF_AVXVNNI))
-constexpr int Batch = 32, ProjectionRows = 16;
 #elif defined(AF_DOTPROD)
 constexpr int Batch = 20, ProjectionRows = 10;
 #else
 constexpr int Batch = 24, ProjectionRows = 12;
 #endif
-
-constexpr int dot_group(int inputs) {
-    return inputs == 512 ? 16 : 20;
-}
 
 inline int parallelism(size_t frames) {
 #if defined(AF_AMX)
@@ -147,24 +144,27 @@ constexpr int row_grain([[maybe_unused]] int rows) {
 }
 
 inline int repeated_parallelism(size_t frames, int rows) {
-    const int per_worker = std::clamp(rows * 2, 8, 16);
-    const int extended =
-        int(std::min<size_t>(Team::maximum, (frames + per_worker - 1) / per_worker));
-#if defined(__SSE2__) || defined(_M_X64)
-#ifdef AF_AMX
-    constexpr int limit = 12, serial = 24;
-#elif defined(AF_WIDE) && !defined(AF_AVX512BW)
+#if defined(AF_AMX)
+    if (frames <= 32)
+        return 1;
+    return int(std::clamp<size_t>((frames + rows - 1) / rows, 8, Team::maximum));
+#elif defined(__SSE2__) || defined(_M_X64)
+    const int extended = int(std::min<size_t>(Team::maximum, (frames + 3) / 4));
+#if defined(AF_WIDE) && !defined(AF_AVX512BW)
     constexpr int limit = 14, serial = 16;
 #elif !defined(__AVX2__) && !defined(AF_WIDE)
-    constexpr int limit = 14, serial = 3;
+    constexpr int limit = 16, serial = 3;
 #else
-    constexpr int limit = 14, serial = 8;
+    constexpr int limit = 16, serial = 8;
 #endif
     if (frames <= serial)
         return 1;
     const int grain = row_grain(rows);
     return int(std::min<size_t>((frames + grain - 1) / grain, std::max(limit, extended)));
 #else
+    const int per_worker = std::clamp(rows * 2, 8, 16);
+    const int extended =
+        int(std::min<size_t>(Team::maximum, (frames + per_worker - 1) / per_worker));
     if (frames < 224)
         return frames < 32 ? 1 : frames < 64 ? 4 : frames < 128 ? 6 : 8;
     return std::max(12, extended);

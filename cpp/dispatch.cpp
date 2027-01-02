@@ -115,15 +115,15 @@ Backend select() {
 #endif
 #ifdef AF_HAVE_AVX512BW
             if (zmm && want("avx512bw"))
-                return {"avx512bw", avx512bw::predict};
+                return {"avx512bw", avx512bw::predict, Backend::medium_pack_frames};
 #endif
             if (want("avx2"))
                 return {"avx2", avx2::predict};
         }
     }
     if (want("ssse3") && (cpuid(1).c & (1u << 9)))
-        return {"ssse3", ssse3::predict};
-    constexpr auto base = "sse2";
+        return {"ssse3", ssse3::predict, Backend::medium_pack_frames};
+    constexpr Backend base{"sse2", baseline::predict, Backend::medium_pack_frames};
 #elif defined(AF_ARM64)
 #ifdef AF_HAVE_I8MM
     if (want("i8mm") && has_i8mm())
@@ -133,13 +133,11 @@ Backend select() {
     if (want("dotprod") && has_dotprod())
         return {"dotprod", dotprod::predict};
 #endif
-    constexpr auto base = "neon";
+    constexpr Backend base{"neon", baseline::predict};
 #else
-    constexpr auto base = "portable";
+    constexpr Backend base{"portable", baseline::predict};
 #endif
-    if (want(base))
-        return {base, baseline::predict};
-    return {};
+    return want(base.name) ? base : Backend{};
 }
 
 const Backend &backend() {

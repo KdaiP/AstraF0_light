@@ -4,7 +4,6 @@
 #include "tiles.h"
 #include "gated.h"
 #include "spectrum.h"
-#include "direction.h"
 #include "stem.h"
 #include "norm.h"
 #include "depthwise.h"

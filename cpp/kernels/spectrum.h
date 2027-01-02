@@ -4,11 +4,20 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 #include <algorithm>
 
 namespace astra::AF_TARGET {
 constexpr int mel_bins = 128;
+#ifdef AF_WIDE
+constexpr int mel_stride = (mel_bins + 4) / 2;
+constexpr float mel_scale = 2048.f;
+#else
+constexpr int mel_stride = mel_bins;
+#endif
+constexpr int mel_storage(int rows) {
+    return (rows * mel_stride + 15) & ~15;
+}
+
 struct Band {
     uint16_t first, count, offset;
 };
@@ -198,10 +207,13 @@ struct FFT {
                                             [[maybe_unused]] Row *a,
                                             [[maybe_unused]] Row *b) const {
 #ifdef AF_VECTOR_OPS
+        const float *input[B];
+        for (int j = 0; j < B; ++j)
+            input[j] = frames[std::min(j, count - 1)];
         for (int i = 0; i < 2 * L; i += B) {
             Vec v[B];
             for (int j = 0; j < B; ++j)
-                v[j] = j < count ? load(frames[j] + i) : Vec{};
+                v[j] = load(input[j] + i);
             transpose(v);
             if constexpr (direct) {
                 for (int j = 0; j < B; j += 2) {
@@ -230,7 +242,6 @@ struct FFT {
 #endif
 
 #if defined(_MSC_VER) && !defined(__clang__) && defined(__AVX2__) && !defined(AF_AVXVNNI)
-    // Each lane is a separate frame. Preserve the scalar radix order and rounding.
     void transform8(Row *a, Row *b) const {
         static_assert(B == 8);
         using V = __m256;
@@ -293,12 +304,9 @@ struct FFT {
     }
 #endif
 
-    [[gnu::noinline]] int analyze(const float *x, int n, float *out, float gain, int first,
-                                  int frames, float *__restrict pad,
+    [[gnu::noinline]] int analyze(const float *x, int n, float *out, int first, int frames,
+                                  float *__restrict pad,
                                   const float *const *independent = nullptr) const {
-        alignas(64) float scaled[1024];
-        for (int i = 0; i < 1024; i++)
-            scaled[i] = window[i] * gain;
         alignas(64) float a[L + 1][B];
 #if defined(AF_VECTOR_OPS) || defined(AF_SIMD4)
         auto b = reinterpret_cast<Row *>(pad);
@@ -332,10 +340,11 @@ struct FFT {
                 quiet += count;
                 if (silence) {
                     for (int i = 0; i < count; ++i)
-                        std::copy_n(silence, mel_bins, out + (t + i) * mel_bins);
+                        std::memcpy(out + (t + i) * mel_stride, silence,
+                                    mel_stride * sizeof(float));
                     continue;
                 }
-                silence = out + t * mel_bins;
+                silence = out + t * mel_stride;
             }
 #ifdef AF_VECTOR_OPS
             if (start)
@@ -402,8 +411,8 @@ struct FFT {
                             const float *p = slots + offsets[i];
                             x = {load(p), load(p + imag)};
                         }
-                        x.r *= scaled[2 * i];
-                        x.i *= scaled[2 * i + 1];
+                        x.r *= window[2 * i];
+                        x.i *= window[2 * i + 1];
                         __asm__("" : "+v"(x.r), "+v"(x.i));
                         return x;
                     };
@@ -472,8 +481,8 @@ struct FFT {
             for (int k = 0; k < L; k++) {
                 auto p = slots + offsets[k];
                 for (int j = 0; j < B; j += 4) {
-                    store4(a[k] + j, mul4(load4(p + j), splat4(scaled[2 * k])));
-                    store4(b[k] + j, mul4(load4(p + j + imag), splat4(scaled[2 * k + 1])));
+                    store4(a[k] + j, mul4(load4(p + j), splat4(window[2 * k])));
+                    store4(b[k] + j, mul4(load4(p + j + imag), splat4(window[2 * k + 1])));
                 }
             }
 #else
@@ -483,8 +492,8 @@ struct FFT {
                 for (int j = 0; j < B; j++) {
                     const float *window_samples =
                         independent ? independent[t + std::min(j, count - 1)] : start + hop * j;
-                    a[k][j] = window_samples[r] * scaled[r];
-                    b[k][j] = window_samples[r + 1] * scaled[r + 1];
+                    a[k][j] = window_samples[r] * window[r];
+                    b[k][j] = window_samples[r + 1] * window[r + 1];
                 }
             }
 #endif
@@ -644,6 +653,12 @@ struct FFT {
             }
 #endif
 #ifdef AF_VECTOR_OPS
+#ifdef AF_WIDE
+            for (int j = 0; j < count; ++j) {
+                auto dst = out + (t + j) * mel_stride;
+                dst[0] = dst[mel_stride - 1] = 0.f;
+            }
+#endif
             for (int k = 0; k < mel_bins; k += B) {
                 Vec rows[B];
 #pragma GCC unroll 16
@@ -652,8 +667,14 @@ struct FFT {
                 transpose(rows);
 #pragma GCC unroll 16
                 for (int j = 0; j < B; j++)
-                    if (j < count)
+                    if (j < count) {
+#ifdef AF_WIDE
+                        auto q = _mm512_cvtsepi32_epi16(_mm512_cvtps_epi32(rows[j] * mel_scale));
+                        std::memcpy(out + (t + j) * mel_stride + 1 + k / 2, &q, sizeof(q));
+#else
                         store(out + (t + j) * mel_bins + k, rows[j]);
+#endif
+                    }
             }
 #elif defined(AF_SIMD4)
             for (int k = 0; k < mel_bins; k += 4)
@@ -674,32 +695,4 @@ struct FFT {
         return quiet;
     }
 };
-
-[[gnu::noinline]] static void apply_gain(const float *x, float *out, int n, float gain, bool clip) {
-    int i = 0;
-#if defined(AF_WIDE)
-    const auto limit = _mm512_set1_ps(clip ? .16f : std::numeric_limits<float>::max());
-    const auto g = _mm512_set1_ps(gain);
-    for (; i < n; i += 16) {
-        auto mask = __mmask16(n - i >= 16 ? 65535 : ((1u << (n - i)) - 1));
-        auto v = _mm512_maskz_loadu_ps(mask, x + i) * g;
-        _mm512_mask_storeu_ps(out + i, mask, _mm512_min_ps(limit, _mm512_max_ps(-limit, v)));
-    }
-#endif
-    for (; i < n; ++i)
-        out[i] = clip ? std::clamp(x[i] * gain, -.16f, .16f) : x[i] * gain;
-}
-inline float peak32(const float *x) {
-#if defined(AF_WIDE)
-    __m512 a = _mm512_abs_ps(_mm512_loadu_ps(x));
-    __m512 b = _mm512_abs_ps(_mm512_loadu_ps(x + 16));
-    float peak = _mm512_reduce_max_ps(_mm512_max_ps(a, b));
-#else
-    float peak = 0.f;
-#pragma omp simd reduction(max : peak)
-    for (int j = 0; j < 32; ++j)
-        peak = std::max(peak, std::abs(x[j]));
-#endif
-    return peak;
-}
 }

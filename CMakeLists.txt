@@ -23,10 +23,12 @@ elseif(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID)
 endif()
 string(TOLOWER "${arch}" arch)
 
-add_custom_command(OUTPUT weights.inc
+add_custom_command(OUTPUT weights.inc pairs.inc
     COMMAND Python::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tools/embed.py"
-            "${CMAKE_CURRENT_SOURCE_DIR}/weights/model.bin" weights.inc "${arch}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/weights/model.bin" weights.inc pairs.inc
     DEPENDS tools/embed.py weights/model.bin VERBATIM)
+
+add_custom_target(embedded_model DEPENDS weights.inc pairs.inc)
 
 add_library(astraf0_light SHARED
     cpp/audio.cpp
@@ -37,14 +39,23 @@ add_library(astraf0_light SHARED
     cpp/model/weights.cpp
     cpp/parallel.cpp
     cpp/scheduling.cpp
-    cpp/windows.cpp
-    weights.inc)
+    cpp/windows.cpp)
+add_dependencies(astraf0_light embedded_model)
 target_link_libraries(astraf0_light PRIVATE Threads::Threads)
-target_include_directories(astraf0_light PUBLIC include PRIVATE cpp weights "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(astraf0_light PUBLIC include PRIVATE cpp "${CMAKE_CURRENT_BINARY_DIR}")
 target_compile_definitions(astraf0_light PRIVATE ASTRAF0_BUILD)
 set_target_properties(astraf0_light PROPERTIES PREFIX "")
 if(APPLE)
     set_target_properties(astraf0_light PROPERTIES BUILD_WITH_INSTALL_NAME_DIR ON INSTALL_NAME_DIR "@rpath")
+endif()
+
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_source_files_properties(
+        cpp/batch.cpp cpp/batch_plan.cpp cpp/dispatch.cpp cpp/inference.cpp
+        cpp/model/weights.cpp cpp/scheduling.cpp cpp/windows.cpp
+        PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
+    set_source_files_properties(cpp/audio.cpp PROPERTIES
+        COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2;-ftree-vectorize>")
 endif()
 
 include(cmake/Backends.cmake)

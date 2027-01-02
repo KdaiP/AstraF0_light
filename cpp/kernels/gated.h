@@ -13,7 +13,11 @@ constexpr int gate_workspace(int) {
     return 0;
 }
 #else
+#ifdef AF_VECTOR_OPS
+constexpr int gate_rows = Batch;
+#else
 constexpr int gate_rows = Rows;
+#endif
 constexpr int gate_workspace(int rows) {
     return 2 * rows * D;
 }

@@ -2,6 +2,12 @@
 #include "kernels/kernels.h"
 #include "signal_ops.h"
 
+#if defined(__GNUC__) && !defined(__clang__) && defined(NDEBUG)
+#define AF_COMPACT [[gnu::optimize("Os")]]
+#else
+#define AF_COMPACT
+#endif
+
 namespace astra::AF_TARGET {
 inline int repeat_period(const float *p, int n, int stride) {
     if (n <= 4 || std::memcmp(p, p + 4 * stride, sizeof(float)) ||
@@ -22,7 +28,7 @@ inline void repeat_rows(float *p, int n, int active) {
 
 constexpr int projection_grain = row_grain(Rows);
 
-template <class F> inline void projections(Team &team, int n, bool sparse, const F &fn) {
+template <class F> AF_COMPACT inline void projections(Team &team, int n, bool sparse, const F &fn) {
     constexpr int grain = std::min(32, Batch);
     static_assert(grain % Rows == 0);
     if (!sparse || n < 2 * team.size() * grain || team.size() == 1) {
@@ -43,8 +49,7 @@ struct Block {
 
     static constexpr int stride = Convolution::stride;
     static constexpr int halo = 15;
-    static constexpr int tile = Batch >= 2 * halo ? Batch : 2 * Batch;
-    static_assert(tile >= 2 * halo);
+    static_assert(Batch >= halo);
     static_assert(ProjectionRows % Rows == 0);
     static constexpr int padding = 2 * halo + Convolution::block - 1;
     static int workspace(int rows) {
@@ -58,7 +63,7 @@ struct Block {
         if (threads == 1 && rows <= halo)
             return (rows + halo) * stride;
         if (threads == 1)
-            rows = std::min(rows, tile);
+            rows = std::min(rows, Batch);
         return (pipeline ? 2 : 1) * (rows + padding) * stride;
     }
 
@@ -108,37 +113,39 @@ struct Block {
         }
     }
 
-    void serial(float *x, int n, float *a, float *scratch) const {
+    AF_COMPACT void serial(float *x, int n, float *a, float *scratch, FrameTrim trim) const {
         if (n <= halo) {
-            static_assert(halo <= Batch);
             prepare(x, a, 0, n);
             conv.short_rows(a, scratch, n, 0, n);
             update(x, scratch, n);
             return;
         }
-        std::fill_n(a, halo * stride, 0.f);
-        for (int base = 0; base < n; base += tile) {
-            int size = std::min(tile, n - base);
-            int kept = base ? std::min(halo, size) : 0;
+        const int end = n - trim.right;
+        if (trim.left < halo)
+            std::fill_n(a, (halo - trim.left) * stride, 0.f);
+        for (int base = trim.left; base < end; base += Batch) {
+            int size = std::min(Batch, end - base);
+            int kept = base == trim.left ? -std::min(halo, base) : std::min(halo, size);
             int stop = std::min(size + halo, n - base);
             prepare(x + base * D, a, kept, stop);
             std::fill(a + (halo + stop) * stride, a + (size + padding) * stride, 0.f);
             apply(x + base * D, a, scratch, 0, size, n, base);
-            if (base + size < n)
-                std::copy_n(a + size * stride, 2 * halo * stride, a);
+            if (base + size < end)
+                std::memmove(a, a + size * stride, 2 * halo * stride * sizeof(float));
         }
     }
 
     template <int Layers, class Input, class Output>
-    static void branch(const Block (&layers)[Layers], float *x, int n, Team &team, float *scratch,
-                       int pitch, bool sparse, bool pipeline, const Input &input,
-                       const Output &output) {
+    AF_COMPACT static void branch(const Block (&layers)[Layers], float *x, int n, Team &team,
+                                  float *scratch, int pitch, bool sparse, bool pipeline,
+                                  const Input &input, const Output &output, FrameTrim trim = {}) {
+        auto needed = [&](int i) { return trim.expand((Layers - i - 1) * halo); };
         float *next = x + n * D;
         if (team.size() == 1) {
             input(0, n);
-            for (auto &layer : layers)
-                layer.serial(x, n, next, scratch);
-            output(0, n);
+            for (int i = 0; i < Layers; ++i)
+                layers[i].serial(x, n, next, scratch, needed(i));
+            output(trim.left, n - trim.right, 0);
             return;
         }
         auto pad = [&](float *p) {
@@ -156,10 +163,16 @@ struct Block {
             prepare(x, current, first, end);
         });
         for (int i = 0; i < Layers; ++i) {
-            projections(team, n, sparse, [&](int first, int end, int worker) {
+            const auto range = needed(i);
+            if (pipeline && range.right && i + 1 < Layers)
+                std::fill_n(next + (halo + n - range.right) * stride,
+                            (Convolution::block - 1) * stride, 0.f);
+            projections(team, range.size(n), sparse, [&](int first, int end, int worker) {
+                first += range.left;
+                end += range.left;
                 layers[i].apply(x, current, scratch + worker * pitch, first, end, n);
                 if (i + 1 == Layers)
-                    output(first, end);
+                    output(first, end, worker);
                 else if (pipeline)
                     prepare(x, next, first, end);
             });
@@ -172,78 +185,91 @@ struct Block {
     }
 };
 
-struct ConstantRun {
+struct ConstantRuns {
     static constexpr int low_layers = sizeof(Weights::low) / sizeof(Layer);
     static constexpr int high_layers = sizeof(Weights::high) / sizeof(Layer);
     static constexpr int radius = 1 + low_layers * Block::halo * 4 + 3 + high_layers * Block::halo;
     static constexpr int keep = 2 * radius + 4;
     static constexpr int min_run = keep + 64;
-    int first = 0, removed = 0;
+    struct Gap {
+        int first, removed;
+    };
+    static constexpr int max_frames = frame_count(chunk_samples + 2 * context_samples);
+    Gap gaps[max_frames / min_run];
+    int count = 0;
 
-    void compact(float *mel, int &n, bool reverse) {
-        int longest = 0;
+    [[gnu::cold]] void compact(float *mel, int &n) {
+        int copied = 0, removed = 0;
         for (int i = 0; i + min_run <= n;) {
             int end = i + 1;
-            while (end < n && !std::memcmp(mel + (end - 1) * mel_bins, mel + end * mel_bins,
-                                           mel_bins * sizeof(float)))
+            while (end < n && !std::memcmp(mel + i * mel_stride, mel + end * mel_stride,
+                                           mel_stride * sizeof(float)))
                 ++end;
-            if (end - i > longest) {
-                first = i;
-                longest = end - i;
+            if (end - i >= min_run) {
+                int drop = (end - i - keep) / 4 * 4;
+                int stop = end - drop;
+                if (removed)
+                    std::memmove(mel + (copied - removed) * mel_stride, mel + copied * mel_stride,
+                                 (stop - copied) * mel_stride * sizeof(float));
+                gaps[count++] = {i + radius - removed, drop};
+                copied = end;
+                removed += drop;
             }
             i = end;
         }
-        if (longest < min_run)
-            return;
-        removed = (longest - keep) / 4 * 4;
-        int stop = first + longest;
-        std::memmove(mel + (stop - removed) * mel_bins, mel + stop * mel_bins,
-                     (n - stop) * mel_bins * sizeof(float));
-        if (reverse)
-            first = n - stop;
-        n -= removed;
-        first += radius;
+        if (removed) {
+            std::memmove(mel + (copied - removed) * mel_stride, mel + copied * mel_stride,
+                         (n - copied) * mel_stride * sizeof(float));
+            n -= removed;
+        }
     }
-    void restore(float *h, int &n) const {
-        if (!removed)
-            return;
-        int end = first + 4;
-        std::memmove(h + (end + removed) * D, h + end * D, (n - end) * D * sizeof(float));
-        repeat_rows(h + first * D, 4 + removed, 4);
-        n += removed;
+
+    AF_COMPACT void restore(float *output, int n, int skip) const {
+        for (int i = count - 1; i >= 0; --i) {
+            auto [first, removed] = gaps[i];
+            first -= skip;
+            int end = first + 4;
+            std::memmove(output + end + removed, output + end, (n - end) * sizeof(float));
+            for (int j = 0; j < removed; j += 4)
+                std::copy_n(output + first, 4, output + end + j);
+            n += removed;
+        }
     }
 };
 
 struct Layout {
     static constexpr int fft_pitch = (FFT::work_floats + 15) & ~15;
-    int capacity, fft_offset, pitch, stem_pitch, head_pitch;
+    int capacity, fft_offset, low_pitch, high_pitch, stem_pitch;
     bool low_pipeline, high_pipeline;
 
     static int pcm_offset(int threads) { return threads == 1 ? 2 * FFT::L : 0; }
 
-    Layout(int limit, int threads) {
+    AF_COMPACT Layout(int limit, int threads, bool direct) {
         const bool serial = threads == 1;
         const int frames = frame_count(limit), lowRows = (frames + 3) / 4;
 
         int fft_workers = std::min(threads, (frames + FFT::B - 1) / FFT::B);
-        int spectra = frames * (serial ? D : D + mel_bins);
-        fft_offset = spectra + pcm_offset(threads);
-        int direction = frames > 45 ? Direction::buffers * Direction::buffer_size(frames) : 0;
-        int analysis = fft_offset + std::max(fft_workers * fft_pitch, direction);
-        int step = threads * projection_grain;
-        int rows = (frames + step - 1) / step * projection_grain;
-        int group = std::min(rows, ProjectionRows);
-        pitch = Block::workspace(rows);
-        low_pipeline = threads > 4;
-        int low = lowRows * D + Block::storage(lowRows, threads, low_pipeline);
-        int high = Block::storage(frames, threads, false);
-        int base = frames * D + pitch * threads;
-        int branches = base + std::max(low, high);
+        int spectra = frames * D + (serial ? 0 : mel_storage(frames));
+        fft_offset = direct ? (serial ? mel_storage(frames) : 0) : frames * D + pcm_offset(threads);
+        int analysis = fft_offset + fft_workers * fft_pitch + (serial ? 0 : mel_storage(frames));
+        auto slice = [threads](int n) {
+            const int step = threads * projection_grain;
+            return (n + step - 1) / step * projection_grain;
+        };
+        const int rows = slice(frames);
+        const int group = std::min(rows, ProjectionRows);
         stem_pitch = 512 * group;
-        head_pitch = M * group;
-        int decode = ((frames * (D + 5) + 15) & ~15) + head_pitch * threads;
-        capacity = std::max({analysis, spectra + stem_pitch * threads, branches, decode});
-        high_pipeline = threads > 8 && base + 2 * high <= capacity;
+        low_pitch = Block::workspace(slice(lowRows));
+        high_pitch = Block::workspace(rows);
+        if (!serial)
+            high_pitch = std::max(high_pitch, M * group);
+        const int low = (frames + lowRows) * D + threads * low_pitch;
+        const int high = frames * D + threads * high_pitch;
+        capacity = std::max({analysis, spectra + stem_pitch * threads,
+                             low + Block::storage(lowRows, threads, threads > 4),
+                             high + Block::storage(frames, threads, false)});
+        low_pipeline = !serial && low + Block::storage(lowRows, threads, true) <= capacity;
+        high_pipeline = !serial && high + Block::storage(frames, threads, true) <= capacity;
     }
 };
 
@@ -268,46 +294,36 @@ struct Network {
                 h[i * D + j] += w.ub[j] + w.up[i % 4][j] * l[(i / 4) * D + j];
     }
 
-    template <class Reload>
-    void run(const float *x, int n, float *f, float *c, Team &team, const Layout &plan, float *h,
-             const Reload &reload) const {
+    AF_COMPACT void run(const float *x, int n, float *f, float *c, Team &team, const Layout &plan,
+                        float *h, FrameTrim trim) const {
         int m = frame_count(n);
         const int threads = team.size();
         const bool serial = threads == 1;
         const int capacity = plan.capacity, fft_offset = plan.fft_offset;
-        const int pitch = plan.pitch, stem_pitch = plan.stem_pitch, head_pitch = plan.head_pitch;
+        const int stem_pitch = plan.stem_pitch, high_pitch = plan.high_pitch;
         const bool low_pipeline = plan.low_pipeline, high_pipeline = plan.high_pipeline;
         auto end_buf = h + capacity;
         auto fft_tmp = h + fft_offset;
-        auto mel = serial ? h : h + m * D;
+        auto mel = serial ? h : end_buf - mel_storage(m);
         static_assert(D == FFT::hop);
-        auto pcm = h + Layout::pcm_offset(threads);
-        int silent = dsp::spectra(x, n, mel, pcm, team, fft_tmp, Layout::fft_pitch);
+        int silent = dsp::spectra(x, n, mel, team, fft_tmp, Layout::fft_pitch);
         const bool sparse = silent * 8 >= m;
         [[maybe_unused]] TileScope scope;
-        static const Direction scan;
-        bool reverse = m > 45 && scan(mel, m, fft_tmp, team) > Direction::threshold;
-        ConstantRun pause;
-        if (silent >= ConstantRun::min_run)
-            pause.compact(mel, m, reverse);
-        static_assert(ProjectionRows * D >= (ProjectionRows + 1) * mel_bins);
-        if (reverse && serial)
-            for (int i = 0; i < m / 2; ++i)
-                std::swap_ranges(h + i * mel_bins, h + (i + 1) * mel_bins,
-                                 h + (m - 1 - i) * mel_bins);
+        ConstantRuns pause;
+        if (silent >= ConstantRuns::min_run)
+            pause.compact(mel, m);
+        static_assert(ProjectionRows * D >= (ProjectionRows + 1) * mel_stride);
         projections(team, m, sparse, [&](int first, int end, int worker) {
-            float *tmp = end_buf - (threads - worker) * stem_pitch;
+            float *tmp = (serial ? end_buf : mel) - (threads - worker) * stem_pitch;
             for (int offset = 0; offset < end - first; offset += ProjectionRows) {
                 int i =
                     serial ? (m - 1 - offset) / ProjectionRows * ProjectionRows : first + offset;
                 int rows = std::min(end - i, ProjectionRows);
-                bool backwards = reverse && !serial;
-                int start = backwards ? m - i - rows : i;
                 int cycle = rows > 4 && i > 0 && i + rows < m
-                                ? repeat_period(mel + (start - 1) * mel_bins, rows + 2, mel_bins)
+                                ? repeat_period(mel + (i - 1) * mel_stride, rows + 2, mel_stride)
                                 : 0;
                 int active = cycle ? cycle : rows;
-                stem(mel, i, active, m, backwards, tmp);
+                stem(mel, i, active, m, tmp);
                 project(w.proj, tmp, h + i * D, active);
                 normalize(w.norm, h + i * D, active);
                 if (active < rows)
@@ -315,56 +331,53 @@ struct Network {
             }
         });
 
-        auto a = end_buf - threads * pitch;
+        auto a = end_buf - threads * plan.low_pitch;
         auto l = h + m * D;
         const int count = (m + 3) / 4;
         Block::branch(
-            low, l, count, team, a, pitch, sparse, low_pipeline,
+            low, l, count, team, a, plan.low_pitch, sparse, low_pipeline,
             [&](int first, int end) { downsample(h, l, m, first, end); },
-            [&](int first, int end) { upsample(h, l, m, first, end); });
+            [&](int first, int end, int) { upsample(h, l, m, first, end); });
 
-        auto identity = [](int, int) {};
-        Block::branch(high, h, m, team, a, pitch, sparse, high_pipeline, identity, identity);
-        pause.restore(h, m);
-        decode(n, f, c, team, m, reverse, sparse, h, h + m * D, end_buf - threads * head_pitch,
-               head_pitch, reload);
-    }
-
-    template <bool packed = false, class Reload>
-    void decode(int n, float *f, float *c, Team &team, int m, bool reverse, bool sparse, float *h,
-                float *l, float *a, int head_pitch, const Reload &reload) const {
-        int candidates[Team::maximum] = {};
-        auto hz = w.hz;
-        projections(team, m, sparse, [&](int begin, int end, int worker) {
-            float *logits = a + worker * head_pitch;
-            int rivals = 0;
+        const int step = serial ? stem_pitch : high_pitch;
+        auto output = [&](int begin, int end, int worker) {
+            float *logits = end_buf - (threads - worker) * step;
             for (int i = begin; i < end;) {
                 int size = std::min(ProjectionRows, end - i);
-                int cycle = packed ? 0 : repeat_period(h + i * D, size, D);
+                int cycle = repeat_period(h + i * D, size, D);
                 if (cycle && i + size < end) {
                     int stop = std::min(i + 4 * ProjectionRows, end);
                     if (repeats_to(h, i + size, stop, D))
                         size = stop - i;
                 }
                 int active = cycle ? cycle : size;
-                if constexpr (packed) {
-                    logits = a + i * M;
-                } else {
-                    normalize(w.end, h + i * D, active);
-                    project(w.head, h + i * D, logits, active);
+                normalize(w.end, h + i * D, active);
+                project(w.head, h + i * D, logits, active);
+                int out = i - trim.left;
+                decode(logits, f + out, c + out, active);
+                for (int j = active; j < size; ++j) {
+                    f[out + j] = f[out + j - active];
+                    c[out + j] = c[out + j - active];
                 }
-                if (active < size)
-                    repeat_rows(h + i * D, size, active);
-                rivals += dsp::decode_peaks(logits, hz, f, c, l, m, reverse, i, active, size);
                 i += size;
             }
-            candidates[worker] += rivals;
-        });
-        int rivals = 0;
-        for (int n : candidates)
-            rivals += n;
-        auto state = dsp::classify(f, c, m, reverse, h, l, team);
-        dsp::refine(reload(h), n, f, c, m, rivals, state, l);
+        };
+        Block::branch(
+            high, h, m, team, end_buf - threads * high_pitch, high_pitch, sparse, high_pipeline,
+            [](int, int) {}, output, trim);
+        static_assert(ConstantRuns::radius > frame_count(context_samples));
+        const int outputs = trim.size(m);
+        pause.restore(f, outputs, trim.left);
+        pause.restore(c, outputs, trim.left);
+    }
+
+    [[gnu::noinline]] void decode(const float *logits, float *f, float *c, int count) const {
+        static const float step = std::log2(LastHz / FirstHz) / (N - 1);
+        for (int i = 0; i < count; ++i) {
+            const auto peak = find_peak(logits + i * M);
+            f[i] = std::clamp(w.hz[peak.k] * std::exp2(step * peak.off / peak.sum), MinHz, MaxHz);
+            c[i] = peak.prob;
+        }
     }
 };
 

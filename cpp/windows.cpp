@@ -1,4 +1,5 @@
 #include "audio_windows.h"
+#include "scheduling.h"
 #include <algorithm>
 
 namespace astra {
@@ -48,19 +49,21 @@ int Windows::share(int index, int workers, int slots) const {
     return index == workers - 1 ? slots - each * (workers - 1) : each;
 }
 
-size_t Windows::split(int slots, bool batch) const {
-    const size_t last = tail();
-    const size_t remaining = count % slots;
-    const bool split = count > size_t(slots) && 2 * remaining <= size_t(slots) &&
-                       (remaining > 1 || (remaining == 1 && last >= chunk / 4));
-    size_t cut = split ? count - remaining : count;
-    if (batch && count > 1 && count <= size_t(slots)) {
-        int full = int(count) - 1;
-        int each = slots / full;
-        int parallel = share(0, full + 1, slots);
-        if (each > parallel && last + context < (chunk + context) * 3 / 5)
-            cut = full;
+size_t Windows::split(int slots) const {
+    if (count > size_t(slots)) {
+        const size_t remaining = count % slots;
+        if (2 * remaining <= size_t(slots) &&
+            (remaining > 1 || (remaining == 1 && tail() >= chunk / 4)))
+            return count - remaining;
+        return count;
     }
-    return cut;
+
+    const double fraction = double(tail() + context) / (chunk + 2 * context);
+    return split_wave(int(count), slots, [&](int n) {
+        if (n == 1)
+            return fraction / slots;
+        int each = share(0, n, slots);
+        return std::max(1. / each, fraction / share(n - 1, n, slots));
+    });
 }
 }

@@ -3,9 +3,6 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#if defined(__SSE2__) || defined(_M_X64)
-#include <emmintrin.h>
-#endif
 
 namespace astra {
 
@@ -16,55 +13,29 @@ constexpr int N = 360;
 constexpr int M = 384;
 
 using Tile = int8_t[16][4];
-enum class WeightLayout { Standard, I8mm, Sse2, Alternating };
-
-#if defined(__SSE2__) || defined(_M_X64)
-inline void balance_pairs(Tile *tiles, int32_t *correction, int count) {
-    __m128i sums[4] = {};
-    for (int k = 0; k < count; ++k) {
-        auto row = reinterpret_cast<__m128i *>(tiles[k]);
-        for (int j = 0; j < 4; ++j) {
-            auto w = _mm_load_si128(row + j);
-            auto odd = _mm_srai_epi16(w, 8);
-            sums[j] = _mm_add_epi32(sums[j], _mm_madd_epi16(odd, _mm_set1_epi16(1)));
-            _mm_store_si128(row + j, _mm_sub_epi16(w, _mm_slli_epi16(odd, 9)));
-        }
-    }
-    auto dst = reinterpret_cast<__m128i *>(correction);
-    for (int j = 0; j < 4; ++j) {
-        auto delta = _mm_sub_epi32(_mm_slli_epi32(sums[j], 8), sums[j]);
-        _mm_store_si128(dst + j, _mm_add_epi32(_mm_load_si128(dst + j), delta));
-    }
-}
-#endif
+enum class WeightLayout { Standard, I8mm, Sse2 };
 
 template <int K, int C> struct alignas(64) Dense {
     static constexpr int guard = ((64 - K % 64) % 64) / 4;
     static constexpr int tiles = C / 16 * (K / 4);
     static constexpr int storage(WeightLayout layout) {
-        return layout == WeightLayout::Sse2 ? 2 * tiles : tiles + guard;
+        return layout == WeightLayout::Sse2 ? 2 * tiles : tiles;
     }
     static_assert(C % 16 == 0);
     alignas(64) int32_t correction[C];
     float scale[C], bias[C];
     const Tile *blocks;
 
-    void pack(WeightLayout layout, Tile *data,
-              [[maybe_unused]] WeightLayout from = WeightLayout::Standard) {
+    void pack(WeightLayout layout, const Tile *source, Tile *data) {
         blocks = data;
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-#if defined(__SSE2__) || defined(_M_X64)
-        if ((layout == WeightLayout::Alternating) != (from == WeightLayout::Alternating))
-            for (int j = 0; j < C; j += 16)
-                balance_pairs(data + j / 16 * (K / 4), correction + j, K / 4);
-#endif
         if (layout == WeightLayout::Sse2) {
-            for (int t = tiles - 1; t >= 0; --t) {
+            for (int t = 0; t < tiles; ++t) {
                 int16_t pair[2][16][2];
                 for (int h = 0; h < 2; ++h)
                     for (int j = 0; j < 16; ++j) {
-                        pair[h][j][0] = blocks[t][j][h];
-                        pair[h][j][1] = blocks[t][j][h + 2];
+                        pair[h][j][0] = source[t][j][h];
+                        pair[h][j][1] = source[t][j][h + 2];
                     }
                 std::memcpy(data + 2 * t, pair, sizeof(pair));
             }
@@ -76,7 +47,7 @@ template <int K, int C> struct alignas(64) Dense {
                 Tile pair[2];
                 for (int j = 0; j < 16; ++j)
                     for (int h = 0; h < 2; ++h)
-                        std::memcpy(pair[j / 8][2 * (j % 8) + h], blocks[t + h][j], 4);
+                        std::memcpy(pair[j / 8][2 * (j % 8) + h], source[t + h][j], 4);
                 std::memcpy(data + t, pair, sizeof(pair));
             }
         }

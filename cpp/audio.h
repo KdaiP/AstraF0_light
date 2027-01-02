@@ -27,6 +27,7 @@ struct Audio {
     ptrdiff_t step = 1;
 
     bool integer_pcm() const { return encoding() >= S16 && encoding() != F16; }
+    bool direct(float scale) const { return format == F32 && step == 1 && scale <= 1.f; }
     bool needs_conversion() const { return format > U8; }
     int encoding() const { return format & ~ASTRAF0_BYTESWAP; }
     size_t sample_bytes() const {

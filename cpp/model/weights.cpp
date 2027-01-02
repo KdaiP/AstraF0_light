@@ -1,5 +1,4 @@
 #include "weights.h"
-#include "auxiliary.h"
 
 #include <algorithm>
 #include <cmath>
@@ -34,15 +33,15 @@ struct Reader {
     }
 
     template <int K, int C> void dense(Dense<K, C> &w) {
-        read(w.correction);
-        if (layout == embedded_layout) {
+        for (auto &correction : w.correction)
+            correction = -128 * int(word<int16_t>());
+        if (layout == WeightLayout::Standard) {
             w.blocks = source;
         } else {
-            std::memcpy(next, source, w.storage(embedded_layout) * sizeof(Tile));
-            w.pack(layout, next, embedded_layout);
+            w.pack(layout, source, next);
             next += w.storage(layout);
         }
-        source += w.storage(embedded_layout);
+        source += w.storage(WeightLayout::Standard);
         constexpr int cols = C == M ? N : C;
         floats(w.scale, cols);
         floats(w.bias, cols);
@@ -67,25 +66,11 @@ struct Reader {
 
 }
 
-DirectionWeights::Filters::Filters() {
-    auto expand = [](const auto &src, const float *scale, auto &out) {
-        for (size_t i = 0; i < sizeof(src) / sizeof(src[0]); ++i)
-            out[i] = src[i] * scale[i % 16];
-    };
-    expand(weights0, scale0, first);
-    expand(weights1, scale1, second);
-    expand(weights2, scale2, last);
-}
-
-const DirectionWeights::Filters &DirectionWeights::expanded() {
-    static const Filters filters;
-    return filters;
-}
-
 Weights::Weights(WeightLayout layout) {
-    static_assert(sizeof(matrices) == sizeof(Storage<WeightLayout::Standard>));
+    static_assert(sizeof(matrices) ==
+                  sizeof(Storage<WeightLayout::Standard>) + decltype(head)::guard * sizeof(Tile));
     Reader r{layout, nullptr};
-    if (layout != embedded_layout) {
+    if (layout != WeightLayout::Standard) {
         if (layout == WeightLayout::Sse2) {
             words.reset(new Storage<WeightLayout::Sse2>);
             r.next = words->data;

@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "AstraF0_Light"
-version = "0.1.0"
+version = "0.2.0"
 description = "Ultra-fast, lightweight, and accurate fundamental frequency (F0) estimation on CPU."
 requires-python = ">=3.9"
 dependencies = ["numpy>=1.23"]
@@ -57,7 +57,7 @@ sdist.inclusion-mode = "explicit"
 sdist.include = [
     "pyproject.toml", "README.md", "LICENSE", "CMakeLists.txt", "cmake/*.cmake",
     "cpp/**/*.cpp", "cpp/**/*.h", "include/*.h", "src/astraf0_light/*.py",
-    "tools/embed.py", "weights/*.h", "weights/model.bin", "tests/test_api.py",
+    "tools/embed.py", "weights/model.bin", "tests/test_api.py",
 ]
 
 [tool.cibuildwheel]

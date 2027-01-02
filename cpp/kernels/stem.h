@@ -1,5 +1,6 @@
 #pragma once
 #include "activation.h"
+#include "spectrum.h"
 
 namespace astra::AF_TARGET {
 struct Stem {
@@ -22,7 +23,7 @@ struct Stem {
                 sum += std::abs(z);
             }
             float inv = std::min(32767.f / peak, 65520.f / sum);
-            filter_scale[l] = 1.f / (inv * 2048.f);
+            filter_scale[l] = 1.f / (inv * mel_scale);
             for (int i = 0; i < 5; i += 2)
                 for (int j = 0; j < 3; j++) {
                     auto one = [&](int q) {
@@ -37,42 +38,21 @@ struct Stem {
 #endif
     }
     [[gnu::noinline]] void operator()(const float *__restrict src, int first, int m, int frames,
-                                      bool reverse, float *__restrict out) const {
+                                      float *__restrict out) const {
 #if defined(AF_WIDE)
-        alignas(64) int16_t q[(ProjectionRows + 2) * 132];
-        auto mel = q;
-#else
-        alignas(64) float mel[(ProjectionRows + 2) * 132];
-#endif
-        for (int t = 0; t < m + 2; t++) {
-            int i = first + t - 1;
-            auto dst = mel + t * 132;
-            if (i < 0 || i >= frames) {
-                std::fill_n(dst, 132, 0);
-                continue;
-            }
-            const float *row = src + (reverse ? frames - 1 - i : i) * 128;
-            dst[0] = dst[1] = dst[130] = dst[131] = 0;
-#if defined(AF_WIDE)
-            for (int j = 0; j < 128; j += 16) {
-                auto x = _mm512_loadu_ps(row + j) * 2048.f;
-                _mm256_storeu_si256(reinterpret_cast<__m256i *>(dst + 2 + j),
-                                    _mm512_cvtsepi32_epi16(_mm512_cvtps_epi32(x)));
-            }
-#else
-            std::copy_n(row, 128, dst + 2);
-#endif
-        }
-#if defined(AF_WIDE)
-        for (int t = 0; t < m; t++) {
-            float *row = out + t * 512;
+        alignas(64) static constexpr float zero[mel_stride]{};
+        for (int t = first; t < first + m; ++t) {
+            const float *current = src + t * mel_stride;
+            const float *window[] = {t ? current - mel_stride : zero, current,
+                                     t + 1 < frames ? current + mel_stride : zero};
+            float *row = out + (t - first) * 512;
             for (int k = 0; k < 64; k += 16) {
                 __m512i v[8] = {};
 #pragma GCC unroll 3
                 for (int i = 0; i < 3; i++) {
 #pragma GCC unroll 3
                     for (int j = 0; j < 3; j++) {
-                        auto x = _mm512_loadu_si512(q + (t + j) * 132 + 2 * k + 2 * i);
+                        auto x = _mm512_loadu_si512(window[j] + k + i);
 #pragma GCC unroll 8
                         for (int l = 0; l < 8; l++) {
                             auto w = _mm512_set1_epi32(packed_filter[i * 3 + j][l]);
@@ -93,6 +73,17 @@ struct Stem {
             activate<512>(row, row);
         }
 #else
+        alignas(64) float mel[(ProjectionRows + 2) * 132];
+        for (int t = 0; t < m + 2; t++) {
+            int i = first + t - 1;
+            auto dst = mel + t * 132;
+            if (i < 0 || i >= frames) {
+                std::fill_n(dst, 132, 0.f);
+                continue;
+            }
+            dst[0] = dst[1] = dst[130] = dst[131] = 0.f;
+            std::copy_n(src + i * mel_bins, mel_bins, dst + 2);
+        }
         for (int t = 0; t < m; t++) {
             float *row = out + t * 512;
 #if defined(__AVX2__)

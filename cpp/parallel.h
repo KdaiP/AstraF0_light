@@ -47,38 +47,31 @@ class Team {
         Team team;
         team.finished = true;
         team.data = &fn;
-        team.task = [](const void *p, int i) { (*static_cast<const F *>(p))(i); };
+        team.task = [](const void *p, int, int, int i) { (*static_cast<const F *>(p))(i); };
         team.launch(n, [](Team &t, int i) {
             std::fesetenv(&t.environment);
-            t.task(t.data, i);
+            t.task(t.data, i, i + 1, i);
         });
         fn(0);
     }
 
     template <class F> void ranges(int n, int grain, const F &fn) {
         if (count == 1 || n <= grain) {
-            invoke(fn, 0, n, 0);
+            invoke<F>(&fn, 0, n, 0);
             return;
         }
-        const int blocks = (n + grain - 1) / grain;
-        auto slice = [&](int i) {
-            int first = (blocks * i / count) * grain;
-            int last = std::min(n, (blocks * (i + 1) / count) * grain);
-            if (first < last)
-                invoke(fn, first, last, i);
-        };
-        submit(&slice,
-               [](const void *data, int i) { (*static_cast<const decltype(slice) *>(data))(i); });
+        submit(n, grain, &fn, invoke<F>);
     }
 
   private:
     template <class F>
-    [[gnu::noinline]] static void invoke(const F &fn, int first, int last, int worker) {
-        fn(first, last, worker);
+    [[gnu::noinline]] static void invoke(const void *data, int first, int last, int worker) {
+        (*static_cast<const F *>(data))(first, last, worker);
     }
 
-    using Task = void (*)(const void *, int);
-    void submit(const void *data, Task task);
+    using Task = void (*)(const void *, int, int, int);
+    void submit(int n, int grain, const void *data, Task task);
+    void run(int index) const;
     int count = 1;
     bool finished = false;
     std::fenv_t environment;
@@ -94,18 +87,22 @@ class Team {
         std::mutex mutex;
         std::condition_variable cv;
         void signal();
-        void wait(int seen);
+        int wait(int seen);
     };
-    Event ready, done;
+    Event ready;
+    std::mutex mutex;
+    std::condition_variable done;
     int generation = 0;
     unsigned late = 0;
     int streak = 0;
+    int length, unit, regular, extra;
     Task task = nullptr;
     const void *data = nullptr;
-    alignas(64) std::atomic<int> remaining{0};
+    struct alignas(64) Slot {
+        std::atomic<int> state;
+    } slots[maximum - 1];
     static_assert(maximum <= 32);
-    std::atomic<unsigned> unclaimed{0};
-    unsigned mask() const { return (1u << (count - 1)) - 1; }
-    bool help(int index);
+    bool help(int index, int round);
+    void wait(Slot &slot, int round);
 };
 }

@@ -117,31 +117,4 @@ inline void activate(float *out, const float *g, const float *value = nullptr) {
 #endif
 }
 
-inline float relu_dot16(const float *x, const float *w, float score) {
-#if defined(__GNUC__) && !defined(__clang__) && defined(__SSE2__)
-#if defined(AF_WIDE)
-    constexpr int lanes = 16;
-#elif defined(__AVX2__)
-    constexpr int lanes = 8;
-#else
-    constexpr int lanes = 4;
-#endif
-    float part[lanes] = {};
-    for (int k = 0; k < 16; k++)
-        part[k % lanes] += std::max(0.f, x[k]) * w[k];
-    for (float v : part)
-        score += v;
-#elif defined(__clang__) && defined(__SSE2__) && !defined(__AVX2__)
-    float part[4];
-    auto product = [&](int k) { return std::max(0.f, x[k]) * w[k]; };
-    for (int i = 0; i < 4; ++i)
-        part[i] = (product(i) + product(i + 8)) + (product(i + 4) + product(i + 12));
-    score += part[0] + part[1] + part[2] + part[3];
-#else
-#pragma omp simd reduction(+ : score)
-    for (int k = 0; k < 16; k++)
-        score += std::max(0.f, x[k]) * w[k];
-#endif
-    return score;
-}
 }

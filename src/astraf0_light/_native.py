@@ -101,7 +101,7 @@ def run(x, threshold, index=None):
     return y[0], y[1]
 
 
-def submit(descriptors, threshold):
+def submit(descriptors, threshold, first=0):
     count = len(descriptors)
     address = (
         descriptors.ctypes.data if isinstance(descriptors, np.ndarray) else descriptors
@@ -109,4 +109,4 @@ def submit(descriptors, threshold):
     failed = c_size_t()
     code = _batch(address, count, threshold, byref(failed))
     if code:
-        _check_status(code, failed.value if failed.value < count else None)
+        _check_status(code, first + failed.value if failed.value < count else None)

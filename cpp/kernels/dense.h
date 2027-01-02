@@ -1,5 +1,6 @@
 #pragma once
 #include "common.h"
+#include <cassert>
 
 namespace astra::AF_TARGET {
 #if (defined(__SSE2__) || defined(_M_X64)) && !defined(__AVX2__)
@@ -66,7 +67,7 @@ template <int K, int R> inline void dot(const Packed *q, const Tile *w, int32_t 
 }
 
 #elif defined(__AVX2__) || defined(AF_SSSE3)
-constexpr int Rows = 4;
+constexpr int Rows = 3;
 
 #if defined(__AVX2__)
 using Bytes = __m256i;
@@ -79,8 +80,11 @@ inline void store_sums(int32_t *p, Bytes v) {
 inline Bytes repeat4(Packed x) {
     return _mm256_set1_epi32(x);
 }
-inline Bytes pairs(Bytes sum, Bytes x, Bytes w) {
-    return _mm256_add_epi16(sum, _mm256_maddubs_epi16(x, w));
+inline Bytes pairs(Bytes x, Bytes w) {
+    return _mm256_maddubs_epi16(x, w);
+}
+inline Bytes combine(Bytes a, Bytes b) {
+    return _mm256_add_epi16(a, b);
 }
 inline Bytes widen(Bytes acc, Bytes partial) {
     return _mm256_add_epi32(acc, _mm256_madd_epi16(partial, _mm256_set1_epi16(1)));
@@ -96,58 +100,53 @@ inline void store_sums(int32_t *p, Bytes v) {
 inline Bytes repeat4(Packed x) {
     return x;
 }
-inline Bytes pairs(Bytes sum, Bytes x, Bytes w) {
-    return _mm_add_epi16(sum, _mm_maddubs_epi16(x, w));
+inline Bytes pairs(Bytes x, Bytes w) {
+    return _mm_maddubs_epi16(x, w);
+}
+inline Bytes combine(Bytes a, Bytes b) {
+    return _mm_add_epi16(a, b);
 }
 inline Bytes widen(Bytes acc, Bytes partial) {
     return _mm_add_epi32(acc, _mm_madd_epi16(partial, _mm_set1_epi16(1)));
 }
 #endif
 
-template <int K, int R> inline void dot(const Packed *q, const Tile *w, int32_t *dst) {
+template <int K, int R>
+[[gnu::noinline]] inline void dot(const Packed *q, const Tile *w, int32_t *dst) {
     constexpr int stride = K / 4;
-    constexpr int group = dot_group(K);
-    static_assert(stride % group == 0);
     constexpr int columns = 2 * sizeof(Bytes) / sizeof(int32_t);
     for (int j = 0; j < 16; j += columns) {
         Bytes a[R] = {}, b[R] = {};
-#pragma GCC unroll 1
-        for (int k = 0; k < stride; k += group) {
-            Bytes lo[R] = {}, hi[R] = {};
-#if defined(_MSC_VER) && !defined(__clang__) && defined(__AVX2__) && !defined(AF_AVXVNNI)
-            // Walk the tiles directly to keep the partial sums in registers on MSVC.
-            // AVX2 covers all 16 columns in one pass over q and w.
-            static_assert(columns == 16);
-            for (const auto end = w + group; w != end; ++w, ++q) {
-                const auto left = load_bytes(w[0][0]);
-                const auto right = load_bytes(w[0][8]);
-                for (int r = 0; r < R; ++r) {
-                    const auto x = repeat4(q[r * stride]);
-                    lo[r] = pairs(lo[r], x, left);
-                    hi[r] = pairs(hi[r], x, right);
+        if constexpr (R == Rows) {
+            static_assert(K == D || K == 512);
+            constexpr auto order = K == D ? channel_pairs : stem_pairs;
+#pragma GCC unroll 64
+            for (int k = 0; k < stride; k += 2) {
+                int t = order[k], u = order[k + 1];
+                auto l0 = load_bytes(w[t][j]), l1 = load_bytes(w[u][j]);
+                auto r0 = load_bytes(w[t][j + columns / 2]);
+                auto r1 = load_bytes(w[u][j + columns / 2]);
+#pragma GCC unroll 3
+                for (int r = 0; r < R; r++) {
+                    auto x = repeat4(q[r * stride + t]), y = repeat4(q[r * stride + u]);
+                    a[r] = widen(a[r], combine(pairs(x, l0), pairs(y, l1)));
+                    b[r] = widen(b[r], combine(pairs(x, r0), pairs(y, r1)));
+#if defined(__GNUC__) && !defined(__clang__) && defined(__x86_64__)
+                    __asm__("" : "+x"(a[r]), "+x"(b[r]));
+#endif
                 }
             }
-#else
-#ifdef AF_SSSE3
-#pragma GCC unroll 8
-#else
-#pragma GCC unroll 5
-#endif
-            for (int h = 0; h < group; h++) {
-                auto left = load_bytes(w[k + h][j]);
-                auto right = load_bytes(w[k + h][j + columns / 2]);
+        } else {
+#pragma GCC unroll 1
+            for (int k = 0; k < stride; ++k) {
+                auto left = load_bytes(w[k][j]);
+                auto right = load_bytes(w[k][j + columns / 2]);
 #pragma GCC unroll 4
                 for (int r = 0; r < R; r++) {
-                    auto x = repeat4(q[r * stride + k + h]);
-                    lo[r] = pairs(lo[r], x, left);
-                    hi[r] = pairs(hi[r], x, right);
+                    auto x = repeat4(q[r * stride + k]);
+                    a[r] = widen(a[r], pairs(x, left));
+                    b[r] = widen(b[r], pairs(x, right));
                 }
-            }
-#endif
-#pragma GCC unroll 4
-            for (int r = 0; r < R; r++) {
-                a[r] = widen(a[r], lo[r]);
-                b[r] = widen(b[r], hi[r]);
             }
         }
         for (int r = 0; r < R; r++) {
@@ -216,7 +215,7 @@ template <int K, int R> inline void dot(const Packed *q, const Tile *w, int32_t 
 constexpr int Rows = 4;
 
 template <int K, int R> inline void dot(const Packed *q, const Tile *w, int32_t *dst) {
-    constexpr int stride = K / 4, group = dot_group(K);
+    constexpr int stride = K / 4, group = 2;
     static_assert(stride % group == 0);
     for (int j = 0; j < 16; j += 8) {
         int32x4_t acc[R][2] = {};
@@ -287,21 +286,40 @@ constexpr bool Unsigned = false;
 
 template <int K> [[gnu::noinline]] inline float quantize(const float *x, Packed *q) {
 #if defined(__AVX2__)
-    auto high = _mm256_set1_ps(1.e-30f), high2 = high;
-    const auto sign = _mm256_set1_ps(-0.f);
+    auto a = _mm256_set1_ps(1.e-30f), b = a, c = a, d = a;
+    auto magnitude = [](const float *p) {
+        return _mm256_andnot_ps(_mm256_set1_ps(-0.f), _mm256_loadu_ps(p));
+    };
+    for (int j = 0; j < K; j += 32) {
+        a = _mm256_max_ps(a, magnitude(x + j));
+        b = _mm256_max_ps(b, magnitude(x + j + 8));
+        c = _mm256_max_ps(c, magnitude(x + j + 16));
+        d = _mm256_max_ps(d, magnitude(x + j + 24));
+    }
+    float peak = max8(_mm256_max_ps(_mm256_max_ps(a, b), _mm256_max_ps(c, d)));
+#elif defined(AF_SIMD4)
+    auto a = splat4(1.e-30f), b = a, c = a, d = a;
+#if defined(__SSE2__) || defined(_M_X64)
+    auto update = [](Float4 v, const float *p) {
+        return _mm_max_ps(v, _mm_andnot_ps(_mm_set1_ps(-0.f), load4(p)));
+    };
+#else
+    auto update = [](Float4 v, const float *p) { return vmaxq_f32(v, vabsq_f32(load4(p))); };
+#endif
+#pragma GCC unroll 1
     for (int j = 0; j < K; j += 16) {
-        high = _mm256_max_ps(high, _mm256_andnot_ps(sign, _mm256_loadu_ps(x + j)));
-        high2 = _mm256_max_ps(high2, _mm256_andnot_ps(sign, _mm256_loadu_ps(x + j + 8)));
+        a = update(a, x + j);
+        b = update(b, x + j + 4);
+        c = update(c, x + j + 8);
+        d = update(d, x + j + 12);
     }
-    high = _mm256_max_ps(high, high2);
-    float peak = max8(high);
-#elif defined(__aarch64__) || defined(_M_ARM64)
-    float32x4_t high = vdupq_n_f32(1.e-30f), high2 = high;
-    for (int j = 0; j < K; j += 8) {
-        high = vmaxq_f32(high, vabsq_f32(vld1q_f32(x + j)));
-        high2 = vmaxq_f32(high2, vabsq_f32(vld1q_f32(x + j + 4)));
-    }
-    float peak = vmaxvq_f32(vmaxq_f32(high, high2));
+#if defined(__SSE2__) || defined(_M_X64)
+    auto v = _mm_max_ps(_mm_max_ps(a, b), _mm_max_ps(c, d));
+    v = _mm_max_ps(v, _mm_movehl_ps(v, v));
+    float peak = _mm_cvtss_f32(_mm_max_ss(v, _mm_shuffle_ps(v, v, 0x55)));
+#else
+    float peak = vmaxvq_f32(vmaxq_f32(vmaxq_f32(a, b), vmaxq_f32(c, d)));
+#endif
 #else
     float peak = 1.e-30f;
 #pragma omp simd reduction(max : peak)
@@ -372,10 +390,28 @@ template <int K> [[gnu::noinline]] inline float quantize(const float *x, Packed 
 
 template <int K, int C, int R, bool residual>
 [[gnu::noinline]] void project_rows(const Dense<K, C> &w, const float *x, float *out, int rows) {
+    constexpr int stride = K / PackWidth;
+    constexpr int width = C == M ? N : C;
+    alignas(64) int32_t result[R * 16];
+#ifdef AF_VECTOR_OPS
+    constexpr int tile = K == 512 || C == M ? ProjectionRows : Batch;
+    constexpr int capacity = R < Rows ? R : tile;
+    static_assert(capacity % R == 0);
+    assert(rows <= capacity);
+    alignas(64) Packed input[capacity * stride];
+    float scales[capacity];
+    for (int r = 0; r < rows; ++r)
+        scales[r] = quantize<K>(x + r * K, input + r * stride);
+    if (rows % R)
+        std::memset(input + rows * stride, 0, (R - rows % R) * stride * sizeof(Packed));
+    for (int j = 0; j < width; j += 16) {
+        for (int i = 0; i < rows; i += R) {
+            const auto q = input + i * stride;
+            const auto step = scales + i;
+            const int n = std::min(R, rows - i);
+#else
     for (int i = 0; i < rows; i += R) {
-        constexpr int stride = K / PackWidth;
         alignas(64) Packed q[R * stride];
-        alignas(64) int32_t result[R * 16];
         float step[R];
         int n = std::min(R, rows - i);
 #ifdef AF_I8MM
@@ -392,18 +428,16 @@ template <int K, int C, int R, bool residual>
         if (n < R)
             std::memset(q + n * stride, 0, (R - n) * stride * sizeof(Packed));
 #endif
-        constexpr int width = C == M ? N : C;
         for (int j = 0; j < width; j += 16) {
+#endif
             dot<K, R>(q, w.blocks + j / 16 * stride, result);
 #if defined(_MSC_VER) && !defined(__clang__) && defined(__AVX2__) && !defined(AF_AVXVNNI)
-            // Reuse each eight-column slice across rows without reordering FP operations.
             static_assert(Unsigned);
             auto write8 = [&](int t) {
                 const auto correction = _mm256_loadu_si256(
                     reinterpret_cast<const __m256i *>(w.correction + j + t));
                 const auto scale = _mm256_loadu_ps(w.scale + j + t);
                 const auto bias = _mm256_loadu_ps(w.bias + j + t);
-                // Expose the unroll bound to MSVC, but skip padded rows.
                 for (int r = 0; r < R && r < n; ++r) {
                     float *y = out + i * C + j + t + r * C;
                     const auto v = _mm256_loadu_si256(
@@ -447,7 +481,7 @@ inline void project(const Dense<K, C> &w, const float *x, float *out, int rows) 
 #ifdef AF_I8MM
     constexpr int small = 2, tail = 4;
 #else
-    constexpr int small = 1, tail = std::max(1, Rows / 2);
+    constexpr int small = 1, tail = Rows == 3 ? 2 : std::max(1, Rows / 2);
 #endif
     const int rem = rows % Rows;
     if (!rem || rem > tail)

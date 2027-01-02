@@ -1,5 +1,6 @@
 #include "batch_plan.h"
 #include "inference.h"
+#include "scheduling.h"
 #include <algorithm>
 #include <cstring>
 #include <memory>
@@ -137,7 +138,6 @@ void Batch::prefer_short_first() {
 Schedule schedule(Batch &batch, size_t begin, int slots, int pack_frames) {
     const size_t count = batch.jobs.size();
     const size_t left = count - begin;
-    int tail_slots = slots > 5 ? slots - 1 : slots;
     Schedule result{begin, count, slots};
     if (slots < 2 || left < 2)
         return result;
@@ -154,13 +154,24 @@ Schedule schedule(Batch &batch, size_t begin, int slots, int pack_frames) {
     if (even && smallest->samples >= (small_team ? sample_rate / 2 : sample_rate) &&
         left <= 4 * size_t(slots)) {
         const size_t tail = left % slots;
-        if (left <= size_t(slots))
-            result.threads -= int(slots % left);
-        else if (tail && tail <= 4 && 2 * tail <= size_t(tail_slots)) {
+        if (left <= size_t(slots)) {
+            int jobs = int(left);
+            if (smallest->samples >= 2 * sample_rate && slots % jobs) {
+                int cut = split_wave(jobs, slots, [&](int n) {
+                    return 1. / std::min(Team::maximum, slots / n);
+                });
+                if (cut < jobs) {
+                    result.begin += cut;
+                    result.lead_share = std::min(Team::maximum, slots / cut);
+                    batch.total -= cut * largest.cost();
+                    jobs -= cut;
+                }
+            }
+            result.threads -= slots % jobs;
+        } else if (tail && 2 * tail <= size_t(slots)) {
             result.end -= tail;
-            if (largest.samples < sample_rate)
-                tail_slots = std::min(tail_slots, 4 * int(tail));
-            result.tail_share = std::min(Team::maximum, tail_slots / int(tail));
+            const int cap = largest.samples < sample_rate ? 4 : Team::maximum;
+            result.tail_share = std::min(cap, slots / int(tail));
         }
         return result;
     }
@@ -198,9 +209,24 @@ size_t Plan::start(size_t pos) const {
 
 void Plan::pack(const Batch &batch, size_t count, size_t longest, size_t frames, size_t available,
                 bool wide) {
-    constexpr size_t rows = ShortBatch::rows, clips = ShortBatch::max_clips;
+    const size_t rows = wide ? ShortBatch::wide_rows : ShortBatch::rows;
+    constexpr size_t clips = ShortBatch::max_clips;
     const size_t max_rows = frame_count(longest);
     const size_t capacity = std::min(clips, rows / max_rows);
+    if (wide && frames == count * max_rows) {
+        auto tiles = [](size_t n) { return (n + Backend::wide_block - 1) / Backend::wide_block; };
+        size_t best = SIZE_MAX;
+        const size_t per_worker = (count + available - 1) / available;
+        for (size_t n = 2; n <= std::min(capacity, per_worker); ++n) {
+            const size_t rounds = (per_worker + n - 1) / n;
+            const size_t cost = rounds * (tiles(n * max_rows) + tiles(n * ((max_rows + 3) / 4)));
+            if (cost <= best) {
+                best = cost;
+                group = n;
+            }
+        }
+        return;
+    }
     size_t waves = (count - 1) / (available * capacity) + 1;
     if (wide && frames * 2 < count * max_rows)
         waves = std::max((count - 1) / (available * clips), (frames - 1) / (available * rows)) + 1;
@@ -227,7 +253,10 @@ Plan::Plan(size_t end, int count, int share) : singles(end), workers(count) {
 }
 
 Plan::Plan(Batch &batch, size_t begin, int available, int pack_frames) {
-    const size_t pack_limit = hop_length * pack_frames;
+    const bool wide = pack_frames == ShortBatch::max_frames;
+    const int limit = available > Team::maximum / 2 ? std::min(Backend::wide_block, pack_frames)
+                                                    : pack_frames;
+    const size_t pack_limit = hop_length * limit;
     auto &jobs = batch.jobs;
     singles = jobs.size();
     auto first = jobs.begin() + begin;
@@ -250,7 +279,7 @@ Plan::Plan(Batch &batch, size_t begin, int available, int pack_frames) {
                 last = std::stable_partition(first, last, [&](Job job) { return !small(job); });
             else
                 last = first;
-            pack(batch, count, longest, frames, available, pack_frames == ShortBatch::max_frames);
+            pack(batch, count, longest, frames, available, wide);
         }
     }
     auto heavier = [](Job a, Job b) { return a.samples > b.samples; };

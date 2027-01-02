@@ -4,37 +4,36 @@
 
 namespace astra::AF_TARGET {
 struct PackedNetwork {
-    static constexpr int samples = ShortBatch::max_frames * FFT::hop;
     static constexpr int max_clips = ShortBatch::max_clips;
     const Network &net;
     int count;
     int high[max_clips + 1]{}, low[max_clips + 1]{};
-    const float *audio[max_clips];
-    bool short_fft = true;
     int rows, reflected;
 
-    int plan(const ShortBatch &batch) {
+    AF_COMPACT int plan(const ShortBatch &batch) {
         for (int i = 0; i < count; ++i) {
-            const int n = int(batch.clips[i].input.size);
-            const int m = frame_count(n);
+            const int m = frame_count(int(batch.clips[i].input.size));
             high[i + 1] = high[i] + m;
             low[i + 1] = low[i] + (m + 3) / 4;
-            short_fft &= n < 1600;
         }
         rows = high[count];
         reflected = rows * FFT::hop + count * (2 * FFT::L - FFT::hop);
-        const int analysis = rows * mel_bins + (short_fft ? reflected + FFT::independent_floats
-                                                          : samples + Layout::fft_pitch);
-        const int branch = low[count] * D + (rows + Block::halo) * Block::stride + rows * D +
-                           gate_workspace(std::min(rows, gate_rows));
-        const int decode = rows * M + ShortBatch::max_frames * 9;
-        return rows * D + std::max(analysis, rows * D + std::max({rows * 512, branch, decode}));
+        const int analysis = mel_storage(rows) + reflected + FFT::independent_floats;
+        auto branch_size = [](int n) {
+            return (n + Block::halo) * Block::stride + n * D +
+                   gate_workspace(std::min(n, gate_rows));
+        };
+        const int branch = std::max(low[count] * D + branch_size(low[count]), branch_size(rows));
+        static_assert(M <= 512);
+        return std::max(analysis,
+                        rows * D + std::max(std::min(rows, ProjectionRows) * 512, branch));
     }
 
     template <int Layers>
-    void branch(const Block (&layers)[Layers], float *x, const int *start, float *a) const {
-        auto b = a + (rows + Block::halo) * Block::stride;
+    AF_COMPACT void branch(const Block (&layers)[Layers], float *x, const int *start,
+                           float *a) const {
         const int total = start[count];
+        auto b = a + (total + Block::halo) * Block::stride;
         for (const auto &layer : layers) {
             Block::prepare(x, a, 0, total);
             for (int i = 0; i < count; ++i) {
@@ -45,27 +44,30 @@ struct PackedNetwork {
         }
     }
 
-    void run(const ShortBatch &batch, float *h, Team &team) {
-        [[maybe_unused]] TileScope tiles;
-        auto stem = h + rows * D;
-        auto scratch = h + rows * mel_bins;
-        if (short_fft)
-            dsp::short_spectra(batch, audio, high, scratch, h, scratch + reflected, team);
-        else
-            for (int i = 0; i < count; ++i)
-                dsp::spectra(audio[i], int(batch.clips[i].input.size), h + high[i] * mel_bins,
-                             scratch, team, scratch + samples, Layout::fft_pitch);
-        for (int i = 0; i < count; ++i) {
-            const int m = high[i + 1] - high[i];
-            auto mel = h + high[i] * mel_bins;
-            for (int t = 0; t < m; t += ProjectionRows)
-                net.stem(mel, t, std::min(m - t, ProjectionRows), m, false,
-                         stem + (high[i] + t) * 512);
+    template <class F> AF_COMPACT void slices(int base, int n, const F &fn) const {
+        for (int i = 0; i < count && high[i] < base + n; ++i) {
+            const int first = std::max(base, high[i]);
+            const int end = std::min(base + n, high[i + 1]);
+            if (first < end)
+                fn(i, first - high[i], first - base, end - first);
         }
-        for (int i = 0; i < high[count]; i += ProjectionRows) {
-            const int n = std::min(high[count] - i, ProjectionRows);
-            project(net.w.proj, stem + 512 * i, h + D * i, n);
-            normalize(net.w.norm, h + D * i, n);
+    }
+
+    AF_COMPACT void run(const ShortBatch &batch, float *h) const {
+        auto stem = h + rows * D;
+        auto frames = h + mel_storage(rows);
+        dsp::short_spectra(batch, high, h, frames, frames + reflected);
+        [[maybe_unused]] TileScope tiles;
+        static_assert(ProjectionRows * D >= (ProjectionRows + 1) * mel_stride);
+        for (int base = (rows - 1) / ProjectionRows * ProjectionRows; base >= 0;
+             base -= ProjectionRows) {
+            const int n = std::min(rows - base, ProjectionRows);
+            slices(base, n, [&](int i, int t, int offset, int length) {
+                net.stem(h + high[i] * mel_stride, t, length, high[i + 1] - high[i],
+                         stem + offset * 512);
+            });
+            project(net.w.proj, stem, h + D * base, n);
+            normalize(net.w.norm, h + D * base, n);
         }
         auto l = stem;
         for (int i = 0; i < count; ++i)
@@ -76,15 +78,14 @@ struct PackedNetwork {
             net.upsample(h + high[i] * D, l + low[i] * D, high[i + 1] - high[i], 0,
                          low[i + 1] - low[i]);
         branch(net.high, h, high, stem);
-        static_assert(M <= 512);
-        normalize(net.w.end, h, high[count]);
-        for (int i = 0; i < high[count]; i += ProjectionRows)
-            project(net.w.head, h + i * D, stem + i * M, std::min(high[count] - i, ProjectionRows));
-        for (int i = 0; i < count; ++i) {
-            const auto &clip = batch.clips[i];
-            net.decode<true>(int(clip.input.size), clip.hz, clip.confidence, team,
-                             high[i + 1] - high[i], false, false, h + high[i] * D, stem + rows * M,
-                             stem + high[i] * M, 0, [&](float *) { return audio[i]; });
+        normalize(net.w.end, h, rows);
+        for (int base = 0; base < rows; base += ProjectionRows) {
+            const int n = std::min(rows - base, ProjectionRows);
+            project(net.w.head, h + base * D, stem, n);
+            slices(base, n, [&](int i, int t, int offset, int length) {
+                const auto &clip = batch.clips[i];
+                net.decode(stem + offset * M, clip.hz + t, clip.confidence + t, length);
+            });
         }
     }
 };

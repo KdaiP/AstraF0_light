@@ -35,7 +35,9 @@ class Workspace {
 };
 
 struct ShortBatch {
-    static constexpr int max_clips = 16, max_frames = Backend::max_pack_frames, rows = 32;
+    static constexpr int max_clips = 16, max_frames = Backend::max_pack_frames;
+    static constexpr int rows = 32, wide_rows = 128;
+    static_assert(wide_rows >= 2 * max_frames);
     struct Clip {
         Audio input;
         float scale;
@@ -52,17 +54,19 @@ struct BatchWorker {
     ShortBatch *pending = nullptr;
 };
 
+struct FrameTrim {
+    int left = 0, right = 0;
+    FrameTrim expand(int radius) const {
+        return {std::max(0, left - radius), std::max(0, right - radius)};
+    }
+    int size(int n) const { return n - left - right; }
+};
+
 struct Window {
     int limit, threads;
     bool warm;
     Workspace &work;
-    std::unique_ptr<float[]> pcm{};
-
-    float *audio() {
-        if (!pcm)
-            pcm.reset(new float[limit]);
-        return pcm.get();
-    }
+    FrameTrim trim{};
 };
 
 inline void apply_threshold(float *hz, const float *confidence, size_t frames, float threshold) {

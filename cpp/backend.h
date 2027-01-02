@@ -7,7 +7,8 @@ using Predict = int(Audio, float, float *, float *, BatchWorker *);
 struct Backend {
     const char *name;
     Predict *predict;
-    static constexpr int max_pack_frames = 16;
+    static constexpr int wide_block = 16;
+    static constexpr int medium_pack_frames = 12, max_pack_frames = 2 * wide_block - 1;
     int pack_frames = 6;
 };
 

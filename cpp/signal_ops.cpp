@@ -1,21 +1,5 @@
 #include "signal_ops.h"
-#include "kernels/peaks.h"
-#include "kernels/echo.h"
-#include "model/features.h"
-#include "model/steady.h"
-#include "model/background.h"
-#include "model/cal.h"
-#include "model/rival.h"
-#include "model/voicing.h"
-
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC push_options
-#pragma GCC optimize("no-unroll-loops")
-#endif
-#include "model/echo.h"
-#include "model/verify.h"
-#include "model/acoustic.h"
-#include "model/residual.h"
+#include "kernels/spectrum.h"
 
 namespace astra::AF_TARGET::signal {
 #if defined(__AVX2__)
@@ -67,8 +51,11 @@ void convert_half(Audio input, size_t offset, int n, float scale, float *out) {
 }
 #endif
 
-[[gnu::noinline]] void convert(Audio input, size_t offset, int n, float scale, Team &team,
-                               float *__restrict out) {
+const float *samples(Audio input, size_t offset, int n, float scale, Team &team,
+                     float *__restrict out) {
+    if (input.direct(scale))
+        return static_cast<const float *>(input.data) + offset;
+
     team.ranges(n, 4096, [&](int first, int end, int) {
 #if defined(__AVX2__)
         if (input.encoding() == Audio::F16 && has_f16c())
@@ -103,6 +90,7 @@ void convert_half(Audio input, size_t offset, int n, float scale, float *out) {
                 out[i] = p[i] / scale;
         }
     });
+    return out;
 }
 
 template <class T> SignalPeak scan(const T *x, size_t n, uint32_t first) {
@@ -121,132 +109,40 @@ SignalPeak scan_samples(Audio input, size_t start, size_t n, uint32_t first) {
         return scan(static_cast<const float *>(input.data) + start, n, first);
     return scan(static_cast<const double *>(input.data) + start, n, first);
 }
-template <class Buffer>
-const float *correct_bias(const float *x, int n, Team &team, const Buffer &buffer) {
-    int count = std::min(n, 512);
-    double mean = 0, power = 0;
-    for (int i = 0; i < count; i++) {
-        mean += x[i];
-        power += x[i] * x[i];
-    }
-    if (mean * mean > .65 * count * power) {
-        float *out = buffer();
-        float bias = mean / count;
-        team.ranges(n, 4096, [&](int first, int end, int) {
-            for (int i = first; i < end; i++)
-                out[i] = x[i] - bias;
-        });
-        return out;
-    }
-
-    return x;
-}
-
-const float *remove_bias(const float *x, int n, Team &team, float *buffer) {
-    return correct_bias(x, n, team, [&] { return buffer; });
-}
-
-bool prepare(const float *&x, int n, float *pitch, float *confidence, Window &window, Team &team) {
-    auto echo = detect_echo(x, n, team);
-    if (echo.lag) {
-        echo.cancel(x, window.audio(), n);
-        x = window.pcm.get();
-    }
-
-    x = correct_bias(x, n, team, [&] { return window.audio(); });
-    return stationary(x, n, pitch, confidence);
-}
 
 static const FFT &analyzer() {
     static const FFT fft;
     return fft;
 }
 
-int spectra(const float *x, int n, float *out, float *pcm, Team &team, float *scratch, int stride) {
-    return features(analyzer(), x, n, out, pcm, team, scratch, stride);
+int spectra(const float *x, int n, float *out, Team &team, float *scratch, int stride) {
+    int zeros[Team::maximum] = {};
+    team.ranges(frame_count(n), FFT::B, [&](int first, int end, int worker) {
+        int slot = std::min(worker, first / FFT::B);
+        zeros[worker] = analyzer().analyze(x, n, out, first, end, scratch + slot * stride);
+    });
+    int silent = 0;
+    for (int count : zeros)
+        silent += count;
+    return silent;
 }
 
-void short_spectra(const ShortBatch &batch, const float *const *audio, const int *high,
-                   float *reflected, float *mel, float *scratch, Team &team) {
-    constexpr int rows = ShortBatch::rows;
-    const int count = batch.count;
-    const float *frames[rows];
-    for (int i = 0; i < count; ++i) {
-        const int n = int(batch.clips[i].input.size), m = high[i + 1] - high[i];
-        auto x = lift(audio[i], n, scratch, true, team);
-        const int span = (m - 1) * FFT::hop + 1024;
-        FFT::reflect(x, n, reflected, -512, span);
+void short_spectra(const ShortBatch &batch, const int *high, float *mel, float *reflected,
+                   float *scratch) {
+    static_assert(ShortBatch::max_frames * FFT::hop <= FFT::independent_floats);
+    Team team;
+    const float *frames[ShortBatch::wide_rows];
+    for (int i = 0; i < batch.count; ++i) {
+        const auto &clip = batch.clips[i];
+        const int n = int(clip.input.size), m = high[i + 1] - high[i];
+        const float *x = samples(clip.input, 0, n, clip.scale, team, scratch);
+        const int span = (m - 1) * FFT::hop + 2 * FFT::L;
+        FFT::reflect(x, n, reflected, -FFT::L, span);
         for (int j = 0; j < m; ++j)
             frames[high[i] + j] = reflected + j * FFT::hop;
         reflected += span;
     }
-    analyzer().analyze(nullptr, 0, mel, 1.f, 0, high[count], scratch, frames);
-}
-
-int decode_peaks(const float *logits, const float *hz, float *f, float *c, float *l, int m,
-                 bool reverse, int i, int active, int size) {
-    int rivals = 0;
-    for (int t = i; t < i + active; t++) {
-        const float *p = logits + (t - i) * M;
-        auto [k, top, off, sum, prob] = find_peak(p);
-        int frame = reverse ? m - 1 - t : t;
-        f[frame] = std::clamp(hz[k] * std::exp2(off / sum * .01648f), MinHz, MaxHz);
-        c[frame] = prob;
-        l[frame] = prob;
-        l[2 * m + frame] = top;
-        l[m + frame] = sum / (prob + 1.e-8f);
-        float alt = 0.f;
-        if (prob > 0.2f && prob < 0.8f && l[m + frame] < 3.85f)
-            alt = rival_peak(p, k, top, hz, l + 4 * m + frame);
-        l[3 * m + frame] = alt;
-        rivals += alt > 0.f;
-    }
-    for (int t = i + active; t < i + size; t++) {
-        const int frame = reverse ? m - 1 - t : t;
-        const int prev = frame + (reverse ? active : -active);
-        f[frame] = f[prev];
-        c[frame] = c[prev];
-        for (int j = 0; j < 4; j++)
-            l[j * m + frame] = l[j * m + prev];
-        if (l[3 * m + frame] > 0.f) {
-            l[4 * m + frame] = l[4 * m + prev];
-            ++rivals;
-        }
-    }
-    return rivals;
-}
-
-Voicing classify(float *f, float *c, int m, bool reverse, float *h, float *l, Team &team) {
-    float scene = Background::evidence(h, c, m, reverse, team);
-    bool melodic = smooth_voicing(f, c, m, h, scene, l + 2 * m);
-    calibrate(f, c, m, l, team);
-    return {scene, melodic};
-}
-
-void refine(const float *x, int n, float *f, float *c, int m, int rivals, Voicing state, float *l) {
-    auto [scene, melodic] = state;
-    static_assert(D / 4 >= 5 + 4);
-    auto a = l + 5 * m;
-    Background::adjust(x, n, scene + 1.16f, f, c, m, a);
-    if (melodic)
-        stabilize(f, c, m);
-    if (scene > -2.0f)
-        recover_masked(x, n, f, c, m, l + m, a);
-    if (rivals > 0.08f * m)
-        resolve_duet(x, n, f, c, m, l, a);
-    if (melodic || (rivals > .005f * m && scene > -4.5f))
-        track_tuning(f, c, m, scene, melodic, l, a);
-}
-
-void correct(const float *x, int n, float *pitch, float *confidence, Team &team, float *scratch) {
-    verify_register(x, n, pitch, confidence);
-    check_diffuse_noise(x, n, pitch, confidence);
-    refine_acoustic(x, n, pitch, confidence, team, scratch);
-    correct_pitch(pitch, confidence, frame_count(n));
+    analyzer().analyze(nullptr, 0, mel, 0, high[batch.count], scratch, frames);
 }
 
 }
-
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC pop_options
-#endif

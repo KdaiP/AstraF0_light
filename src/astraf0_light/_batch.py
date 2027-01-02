@@ -8,10 +8,12 @@ _MIN_LIST_SIZE = 16
 _MIN_MATRIX_ROWS = 4
 _MAX_PACKED_SAMPLES = 4096
 _MAX_PACKED_BYTES = 1024**2
-_MAX_AVERAGE_BYTES = 2048
+_MAX_AVERAGE_BYTES = 4096
+_INPUT_BYTES = 4 * 1024**2
+_INPUT_COUNT = 4096
 
 
-def _equal_outputs(descriptors, frames, threshold, rows):
+def _equal_outputs(descriptors, frames, threshold, rows, offset):
     count = len(descriptors)
     limit = _MAX_SHARED_FRAMES // frames
     results = []
@@ -22,11 +24,11 @@ def _equal_outputs(descriptors, frames, threshold, rows):
         part["hz"] = hz
         part["confidence"] = hz + y.strides[0]
         results.extend(zip(y[0], y[1]))
-    submit(descriptors, threshold)
+    submit(descriptors, threshold, offset)
     return results
 
 
-def _rows(x, frames, threshold):
+def _rows(x, frames, threshold, offset=0):
     count, n = x.shape
     descriptors = np.empty(count, dtype=CLIP_DTYPE)
     rows = np.arange(count, dtype=np.intp)
@@ -34,10 +36,10 @@ def _rows(x, frames, threshold):
     descriptors["n"] = n
     descriptors["step"] = x.strides[1] // x.itemsize
     descriptors["format"] = FORMATS[x.dtype]
-    return _equal_outputs(descriptors, frames, threshold, rows)
+    return _equal_outputs(descriptors, frames, threshold, rows, offset)
 
 
-def _arrays(clips, threshold):
+def _arrays(clips, threshold, offset=0):
     clips = tuple(clips)
     first = clips[0]
     if type(first) is not np.ndarray or first.ndim != 1 or first.dtype not in FORMATS:
@@ -57,7 +59,9 @@ def _arrays(clips, threshold):
     )
     equal = sizes.min() == longest
     if pack and equal:
-        return _rows(np.asarray(clips, dtype=dtype), frame_count(first.size), threshold)
+        return _rows(
+            np.asarray(clips, dtype=dtype), frame_count(first.size), threshold, offset
+        )
     if not equal:
         frames = frame_count(sizes)
         total = frames.sum()
@@ -81,17 +85,18 @@ def _arrays(clips, threshold):
             frame_count(longest),
             threshold,
             np.arange(count, dtype=np.intp),
+            offset,
         )
-    return _ragged_outputs(descriptors, frames, total, threshold)
+    return _ragged_outputs(descriptors, frames, total, threshold, offset)
 
 
-def _ragged_outputs(descriptors, frames, total, threshold):
+def _ragged_outputs(descriptors, frames, total, threshold, offset):
     offsets = frames.cumsum() - frames
     y = np.empty((2, total), dtype=np.float32)
     hz = pointer(y) + offsets * y.itemsize
     descriptors["hz"] = hz
     descriptors["confidence"] = hz + y.strides[0]
-    submit(descriptors, threshold)
+    submit(descriptors, threshold, offset)
     a, c = y
     return [
         (a[i:j], c[i:j]) for i, j in zip(offsets.tolist(), (offsets + frames).tolist())
@@ -99,21 +104,39 @@ def _ragged_outputs(descriptors, frames, total, threshold):
 
 
 def _iterable(clips, threshold):
-    inputs = []
-    total = 0
-    for i, clip in enumerate(clips):
+    resident = isinstance(clips, (list, tuple, np.ndarray))
+    inputs, results = [], []
+    total = size = 0
+    for clip in clips:
         try:
             x = prepare(clip)
         except (ValueError, TypeError) as exc:
-            raise ValueError(f"clips[{i}]: {exc}") from exc
+            raise ValueError(f"clips[{len(results) + len(inputs)}]: {exc}") from exc
         inputs.append(x)
         total += frame_count(len(x))
-    if not inputs:
-        return []
+        if not resident or x is not clip:
+            size += x.nbytes
+        del x, clip
+        if size >= _INPUT_BYTES or len(inputs) >= _INPUT_COUNT:
+            _submit_group(inputs, total, threshold, results)
+            inputs.clear()
+            total = size = 0
+    if inputs:
+        _submit_group(inputs, total, threshold, results)
+    return results
+
+
+def _submit_group(inputs, total, threshold, results):
+    first = len(results)
     if len(inputs) == 1:
-        return [run(inputs[0], threshold, 0)]
+        results.append(run(inputs[0], threshold, first))
+        return
+    if len(inputs) >= _MIN_LIST_SIZE:
+        group = _arrays(inputs, threshold, first)
+        if group is not None:
+            results.extend(group)
+            return
     descriptors = (Clip * len(inputs))()
-    results = []
     shared = total <= _MAX_SHARED_FRAMES
     if shared:
         y = np.empty((2, total), dtype=np.float32)
@@ -141,8 +164,7 @@ def _iterable(clips, threshold):
             ptr + pitch,
         )
         ptr += frames * y.itemsize
-    submit(descriptors, threshold)
-    return results
+    submit(descriptors, threshold, first)
 
 
 def run_batch(clips, threshold):

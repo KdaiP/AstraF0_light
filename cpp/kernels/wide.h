@@ -10,7 +10,7 @@ constexpr int Rows = 4;
 constexpr int Rows = 8;
 #endif
 
-template <int K, bool signed_tiles = false>
+template <int K>
 [[gnu::noinline]] inline void quantize_rows(const float *x, int n, int32_t *q, float *steps,
                                             int capacity) {
     constexpr int Stride = (K + 63) / 64 * 16;
@@ -48,8 +48,6 @@ template <int K, bool signed_tiles = false>
             auto hi = _mm512_packs_epi32(read(i + 32), read(i + 48));
             auto v = _mm512_packs_epi16(lo, hi);
             v = _mm512_permutexvar_epi32(order, v);
-            if constexpr (signed_tiles)
-                v = _mm512_mask_sub_epi8(v, 0xaaaaaaaaaaaaaaaaULL, _mm512_setzero_si512(), v);
             _mm512_storeu_si512(q + r * Stride + i / 4, v);
         }
     }
@@ -85,25 +83,41 @@ template <int R, bool gated>
                 b[r] = _mm512_load_si512(correction + j + gap);
             }
 #ifdef AF_AVX512BW
-            const int group = dot_group(K);
-            for (int k = 0; k < K / 4; k += group) {
-                __m512i lo[R] = {}, hi[R] = {};
-#pragma GCC unroll 5
-                for (int h = 0; h < group; h++) {
-                    const auto *w = blocks + j / 16 * (K / 4) + k + h;
+            if constexpr (R == Rows) {
+                auto w = blocks + j / 16 * (K / 4);
+                const int delta = (gap / 16) * (K / 4);
+                const auto order = K == D ? channel_pairs : stem_pairs;
+#pragma GCC unroll 1
+                for (int k = 0; k < K / 4; k += 2) {
+                    int t = order[k], u = order[k + 1];
+                    auto l0 = _mm512_load_si512(w + t), l1 = _mm512_load_si512(w + u);
+                    auto r0 = _mm512_load_si512(w + t + delta);
+                    auto r1 = _mm512_load_si512(w + u + delta);
+#pragma GCC unroll 4
+                    for (int r = 0; r < R; r++) {
+                        auto x = _mm512_set1_epi32(q[r * stride + t]);
+                        auto y = _mm512_set1_epi32(q[r * stride + u]);
+                        auto dot = [&](__m512i v, __m512i z) {
+                            auto sum = _mm512_add_epi16(_mm512_maddubs_epi16(x, v),
+                                                        _mm512_maddubs_epi16(y, z));
+                            return _mm512_madd_epi16(sum, _mm512_set1_epi16(1));
+                        };
+                        a[r] = _mm512_add_epi32(a[r], dot(l0, l1));
+                        b[r] = _mm512_add_epi32(b[r], dot(r0, r1));
+                    }
+                }
+            } else {
+                for (int k = 0; k < K / 4; ++k) {
+                    const auto *w = blocks + j / 16 * (K / 4) + k;
                     auto w0 = _mm512_load_si512(w),
                          w1 = _mm512_load_si512(w + (gap / 16) * (K / 4));
 #pragma GCC unroll 4
                     for (int r = 0; r < R; r++) {
-                        auto v = _mm512_set1_epi32(q[r * stride + k + h]);
-                        lo[r] = _mm512_add_epi16(lo[r], _mm512_maddubs_epi16(v, w0));
-                        hi[r] = _mm512_add_epi16(hi[r], _mm512_maddubs_epi16(v, w1));
+                        auto v = _mm512_set1_epi32(q[r * stride + k]);
+                        auto lo = _mm512_maddubs_epi16(v, w0), hi = _mm512_maddubs_epi16(v, w1);
+                        a[r] = _mm512_add_epi32(a[r], _mm512_madd_epi16(lo, _mm512_set1_epi16(1)));
+                        b[r] = _mm512_add_epi32(b[r], _mm512_madd_epi16(hi, _mm512_set1_epi16(1)));
                     }
-                }
-#pragma GCC unroll 4
-                for (int r = 0; r < R; r++) {
-                    a[r] = _mm512_add_epi32(a[r], _mm512_madd_epi16(lo[r], _mm512_set1_epi16(1)));
-                    b[r] = _mm512_add_epi32(b[r], _mm512_madd_epi16(hi[r], _mm512_set1_epi16(1)));
                 }
             }
 #else
@@ -154,23 +168,27 @@ inline void vector_rows(const Dense<K, C> &w, const float *x, float *y, int n, b
 template <bool gated, int K, int C>
 [[gnu::noinline]] inline void amx_project(const Dense<K, C> &w, const float *x, float *out, int n,
                                           bool residual = false) {
-    if (n <= 4) {
-        if (n == 1)
-            return vector_rows<1, gated>(w, x, out, n, residual);
-        if (n == 2)
-            return vector_rows<2, gated>(w, x, out, n, residual);
-        return vector_rows<4, gated>(w, x, out, n, residual);
-    }
+    if (n == 1)
+        return vector_rows<1, gated>(w, x, out, n, residual);
+    if (n == 2)
+        return vector_rows<2, gated>(w, x, out, n, residual);
     constexpr int P = (K + 63) / 64 * 64;
     constexpr int strips = P / 64, batch = 32, chunk = 5;
     static_assert(2 * chunk * strips >= batch / 2);
     alignas(64) int32_t q[batch * (P / 4)], tile[32][32];
     float steps[batch];
 
-    quantize_rows<K, true>(x, n, q, steps, n <= Rows ? Rows : batch);
+    quantize_rows<K>(x, n, q, steps, n <= Rows ? Rows : batch);
     __asm__ volatile("" ::: "memory");
     constexpr int width = gated ? 16 : 32;
     constexpr int gap = gated ? C / 2 : 16;
+    static_assert(K != D || strips == 3);
+    const bool reuse = K == D && n <= Rows;
+    if (reuse) {
+        _tile_loadd(4, q, P);
+        _tile_loadd(5, q + 16, P);
+        _tile_loadd(6, q + 32, P);
+    }
     for (int pair = 0; pair <= C / 32; ++pair) {
         const bool load = pair < C / 32;
         const int first = pair * (width / 16) * (K / 4);
@@ -220,24 +238,50 @@ template <bool gated, int K, int C>
                 _tile_zero(3);
             }
         }
+        if (reuse) {
+            if (load) {
+                _tile_loadd(7, w.blocks[first], 64);
+                _tile_dpbssd(0, 4, 7);
+                _tile_loadd(2, w.blocks[last], 64);
+                _tile_dpbssd(1, 4, 2);
+            }
+            finish(0);
+            if (load) {
+                _tile_loadd(7, w.blocks[first + 16], 64);
+                _tile_dpbssd(0, 5, 7);
+                _tile_loadd(2, w.blocks[last + 16], 64);
+                _tile_dpbssd(1, 5, 2);
+            }
+            finish(chunk);
+            if (load) {
+                _tile_loadd(7, w.blocks[first + 32], 64);
+                _tile_dpbssd(0, 6, 7);
+                _tile_loadd(2, w.blocks[last + 32], 64);
+                _tile_dpbssd(1, 6, 2);
+            }
+            finish(2 * chunk);
+            finish(3 * chunk);
+            static_assert(4 * chunk >= Rows);
+        } else {
 #pragma GCC unroll 1
-        for (int k = 0; k < strips; k++) {
-            if (load) {
-                _tile_loadd(4, q + k * 16, P);
-                _tile_loadd(5, w.blocks[first + k * 16], 64);
-            }
-            finish(k * 2 * chunk);
-            if (load) {
-                _tile_loadd(6, w.blocks[last + k * 16], 64);
-                _tile_dpbssd(0, 4, 5);
-                _tile_dpbssd(1, 4, 6);
-                if (n > 16) {
-                    _tile_loadd(7, q + 16 * (P / 4) + k * 16, P);
-                    _tile_dpbssd(2, 7, 5);
-                    _tile_dpbssd(3, 7, 6);
+            for (int k = 0; k < strips; k++) {
+                if (load) {
+                    _tile_loadd(4, q + k * 16, P);
+                    _tile_loadd(5, w.blocks[first + k * 16], 64);
                 }
+                finish(k * 2 * chunk);
+                if (load) {
+                    _tile_loadd(6, w.blocks[last + k * 16], 64);
+                    _tile_dpbssd(0, 4, 5);
+                    _tile_dpbssd(1, 4, 6);
+                    if (n > 16) {
+                        _tile_loadd(7, q + 16 * (P / 4) + k * 16, P);
+                        _tile_dpbssd(2, 7, 5);
+                        _tile_dpbssd(3, 7, 6);
+                    }
+                }
+                finish(k * 2 * chunk + chunk);
             }
-            finish(k * 2 * chunk + chunk);
         }
         if (load) {
             _tile_stored(0, tile[0], 128);

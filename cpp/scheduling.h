@@ -7,6 +7,21 @@ namespace astra {
 int available_cpus();
 int cpu_quota();
 
+template <class Duration>
+int split_wave(int jobs, int slots, const Duration &duration) {
+    int cut = jobs;
+    double best = duration(jobs) * .92;
+    for (int first = jobs - 1; first * 2 >= jobs; --first) {
+        const int share = std::min(Team::maximum, slots / first);
+        const double time = 1. / share + duration(jobs - first);
+        if (time < best) {
+            best = time;
+            cut = first;
+        }
+    }
+    return cut;
+}
+
 struct ThreadPolicy {
     int cpus, quota, jobs;
     bool batch, manual;

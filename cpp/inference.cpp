@@ -66,22 +66,29 @@ struct Recording {
                                 : budget.count / workers;
         Workspace local;
         Window window{limit, threads, budget.warm, batch && !index ? batch->work : local};
-        std::unique_ptr<float[]> tmp(new float[2 * frame_count(limit)]);
-        float *pitch = tmp.get(), *prob = pitch + frame_count(limit);
         WindowSpan previous{};
+        size_t source = 0;
         for (size_t i = start; i < stop; i += workers) {
             const auto span = jobs.span(i);
-            if (span.length != previous.length ||
+            const size_t first = jobs[i];
+            size_t copy = first;
+            if (span.length != previous.length || span.skip != previous.skip ||
+                span.frames > previous.frames ||
                 !input.same(span.left, previous.left, span.length)) {
+                source = first * (chunk_samples / hop_length);
+                window.trim = {int(span.skip),
+                               frame_count(span.length) - int(span.skip + span.frames)};
                 Team team;
                 launch(team, window, span.length);
-                ops.segment(window, team, input, span.left, span.length, level.scale, pitch, prob);
+                ops.segment(window, team, input, span.left, span.length, level.scale, hz + source,
+                            confidence + source);
                 previous = span;
+                ++copy;
             }
-            for (size_t j = jobs[i]; j < jobs[i + 1]; ++j) {
-                const size_t offset = j * (chunk_samples / hop_length);
-                std::copy_n(pitch + span.skip, span.frames, hz + offset);
-                std::copy_n(prob + span.skip, span.frames, confidence + offset);
+            for (; copy < jobs[i + 1]; ++copy) {
+                const size_t offset = copy * (chunk_samples / hop_length);
+                std::copy_n(hz + source, span.frames, hz + offset);
+                std::copy_n(confidence + source, span.frames, confidence + offset);
             }
         }
     }
@@ -118,7 +125,7 @@ struct Recording {
             return single(budget);
         if (jobs.count >= 4 && budget.count > 1)
             jobs.group_repeats(input);
-        const size_t cut = jobs.split(budget.count, batch != nullptr);
+        const size_t cut = jobs.split(budget.count);
         int status = wave(jobs, budget, 0, cut);
         if (status || level.state != SignalState::Ready || cut == jobs.count)
             return status;

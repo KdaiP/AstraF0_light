@@ -18,7 +18,7 @@ struct Windows {
     WindowSpan span(size_t job) const;
     void group_repeats(Audio input);
 
-    size_t split(int slots, bool batch) const;
+    size_t split(int slots) const;
     int share(int index, int workers, int slots) const;
 
   private:

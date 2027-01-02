@@ -105,6 +105,8 @@ struct Worker {
     }
 
     void release() {
+        for (int i = 0; i < 64 && team.load(std::memory_order_acquire); ++i)
+            relax_cpu();
         if (team.load(std::memory_order_acquire)) {
             std::unique_lock<std::mutex> lock(mutex);
             cv.wait(lock, [&] { return !team.load(std::memory_order_relaxed); });
@@ -197,10 +199,14 @@ Pool &pool() {
 }
 
 ThreadBudget::ThreadBudget(int requested, int repeated, int jobs, bool batch) {
+    if (!batch && requested == 1 && repeated == 1)
+        return;
     const int maximum = batch ? Team::batch_maximum : Team::maximum;
     const char *value = std::getenv("ASTRAF0_THREADS");
-    if (value)
-        requested = std::clamp(std::atoi(value), 1, maximum);
+    if (value) {
+        const int cap = batch || jobs > 1 ? maximum : std::min(maximum, repeated);
+        requested = std::clamp(std::atoi(value), 1, cap);
+    }
     if (requested == 1 && (value || repeated == 1))
         return;
     const int cpus = available_cpus();
@@ -289,6 +295,9 @@ ThreadBudget::~ThreadBudget() {
 void Team::launch(int n, Entry entry) {
     if (n <= 1)
         return;
+    if (!finished)
+        for (int i = 0; i < n - 1; ++i)
+            slots[i].state.store(0, std::memory_order_relaxed);
     std::fegetenv(&environment);
 #ifdef _WIN32
     start = entry;
@@ -339,7 +348,6 @@ void Team::launch(int n, Entry entry) {
 void Team::finish() {
     if (count > 1 && !finished) {
         task = nullptr;
-        unclaimed.store(mask(), std::memory_order_release);
         ready.signal();
         finished = true;
     }
@@ -359,16 +367,21 @@ Team::~Team() {
 #endif
 }
 
-void Team::Event::wait(int seen) {
+int Team::Event::wait(int seen) {
     for (int i = 0; i < 4096; ++i) {
-        if ((generation.load(std::memory_order_acquire) >> 1) != seen)
-            return;
+        int round = generation.load(std::memory_order_acquire) >> 1;
+        if (round != seen)
+            return round;
         relax_cpu();
     }
     std::unique_lock<std::mutex> lock(mutex);
-    if ((generation.fetch_or(1, std::memory_order_acquire) >> 1) != seen)
-        return;
-    cv.wait(lock, [&] { return (generation.load(std::memory_order_acquire) >> 1) != seen; });
+    generation.fetch_or(1, std::memory_order_acquire);
+    int round;
+    cv.wait(lock, [&] {
+        round = generation.load(std::memory_order_acquire) >> 1;
+        return round != seen;
+    });
+    return round;
 }
 
 void Team::Event::signal() {
@@ -379,40 +392,67 @@ void Team::Event::signal() {
     }
 }
 
-bool Team::help(int index) {
-    const unsigned bit = 1u << (index - 1);
-    if (!(unclaimed.fetch_and(~bit, std::memory_order_acquire) & bit))
+bool Team::help(int index, int round) {
+    auto &state = slots[index - 1].state;
+    int available = 2 * round - 2;
+    if (!state.compare_exchange_strong(available, 2 * round - 1, std::memory_order_relaxed))
         return true;
     if (!task)
         return false;
-    task(data, index);
-    if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1)
-        done.signal();
+    run(index);
+    if (state.exchange(2 * round, std::memory_order_release) < 0) {
+        std::lock_guard<std::mutex> lock(mutex);
+        done.notify_one();
+    }
     return true;
 }
 
 void Team::worker(int index) {
     std::fesetenv(&environment);
-    for (int seen = 0;; ++seen) {
-        ready.wait(seen);
-        if (!help(index))
-            return;
-    }
+    int seen = 0;
+    do {
+        seen = ready.wait(seen);
+    } while (help(index, seen));
 }
 
-void Team::submit(const void *arg, Task fn) {
+void Team::wait(Slot &slot, int round) {
+    for (int i = 0; i < 4096; ++i) {
+        if (slot.state.load(std::memory_order_acquire) == 2 * round)
+            return;
+        relax_cpu();
+    }
+    std::unique_lock<std::mutex> lock(mutex);
+    int running = 2 * round - 1;
+    if (slot.state.compare_exchange_strong(running, -running, std::memory_order_acquire))
+        done.wait(lock, [&] { return slot.state.load(std::memory_order_acquire) == 2 * round; });
+}
+
+void Team::run(int index) const {
+    const int first = index * regular + std::min(index, extra) * unit;
+    if (first < length)
+        task(data, first, std::min(length, first + regular + (index < extra ? unit : 0)), index);
+}
+
+void Team::submit(int n, int grain, const void *arg, Task fn) {
+    const int blocks = (n + grain - 1) / grain;
+    length = n;
+    unit = grain;
+    regular = blocks / count * grain;
+    extra = blocks % count;
     data = arg;
     task = fn;
-    remaining.store(count - 1, std::memory_order_relaxed);
-    unclaimed.store(mask(), std::memory_order_release);
+    ++generation;
     ready.signal();
-    fn(arg, 0);
-    unsigned pending = unclaimed.load(std::memory_order_relaxed);
-    const unsigned missed = pending;
-    for (int i = 1; pending; ++i, pending >>= 1)
-        if (pending & 1)
-            help(i);
-    done.wait(generation++);
+    run(0);
+    unsigned missed = 0;
+    for (int i = 1; i < count; ++i)
+        if (slots[i - 1].state.load(std::memory_order_relaxed) == 2 * generation - 2) {
+            missed |= 1u << (i - 1);
+            help(i, generation);
+        }
+    for (int i = 1; i < count; ++i)
+        if (slots[i - 1].state.load(std::memory_order_acquire) != 2 * generation)
+            wait(slots[i - 1], generation);
     if (missed && generation > 2) {
         unsigned consecutive = missed & late;
         late = consecutive ? consecutive : missed;
